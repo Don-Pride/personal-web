@@ -1,6 +1,6 @@
 // EdgeOne Pages Function：POST /api/chat
 // 线上后端。EdgeOne Pages 静态托管不会运行 server.js，后端必须放进 /functions 目录才会被执行。
-// 人设不在本文件里：线上由 Dify 平台配置，资料唯一来源是 rag/system.md（改人设后需重新上传到 Dify 知识库）。
+// 人设不在本文件里：线上由 Dify 平台配置，资料唯一来源是 .doc/system.md（改人设后需重新上传到 Dify 知识库）。
 // API Key 从环境变量 env.DIFY_API_KEY 读取，切勿写进代码。
 
 function json(status, payload) {

@@ -31,8 +31,8 @@ const STATIC_FILES = {
   '/resume.pdf': 'resume.pdf',
 };
 
-// 数字分身人设（system prompt）：唯一来源是 rag/system.md，线上 Dify 知识库也用同一份
-const SYSTEM_PROMPT = fs.readFileSync(path.join(ROOT_DIR, 'rag', 'system.md'), 'utf8');
+// 数字分身人设（system prompt）：唯一来源是 .doc/system.md，线上 Dify 知识库也用同一份
+const SYSTEM_PROMPT = fs.readFileSync(path.join(ROOT_DIR, '.doc', 'system.md'), 'utf8');
 
 // ---------- 读取 .env ----------
 function loadEnvFile(filePath) {

@@ -2,6 +2,7 @@
 .env
 .env.*
 !.env.example
+.doc/
 
 # ===== 依赖与日志 =====
 node_modules/
