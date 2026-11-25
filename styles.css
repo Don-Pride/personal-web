@@ -859,7 +859,7 @@ button {
 
 .contact__grid {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(auto-fit, minmax(240px, 420px));
   gap: 16px;
 }
 
@@ -942,10 +942,6 @@ button {
   display: flex;
   flex-wrap: wrap;
   gap: 14px;
-}
-
-.btn--ghost:hover .btn__arrow--down {
-  transform: translateY(2px);
 }
 
 /* ---------- 复制提示 toast ---------- */
