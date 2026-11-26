@@ -1,0 +1,503 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>案例 · 数字分身的检索调优与评估 | 承佳豪</title>
+  <meta name="description" content="一次完整的 RAG 排查记录：从零召回定位到分段策略，用 25 条查询做前后对比评测。" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="nav">
+    <a class="nav__logo" href="index.html">承佳豪<span class="nav__logo-dot">.</span></a>
+    <nav class="nav__links" aria-label="页面导航">
+      <a href="index.html">主页</a>
+      <a href="index.html#works">作品</a>
+      <a href="index.html#chat">数字分身</a>
+      <a href="index.html#contact" class="nav__cta">联系</a>
+    </nav>
+  </header>
+
+  <main class="page">
+    <section class="case__header">
+      <p class="hero__eyebrow">Case Study / RAG Retrieval</p>
+      <h1 class="case__title">数字分身的检索调优与评估</h1>
+      <p class="case__lede">
+        个人主页的数字分身原本问什么都答不到点上。这篇记录完整的排查路径：怎么用得分反推根因、
+        怎么重写分段，以及一组只改一个变量的对照实验。
+      </p>
+      <div class="case__meta">
+        <span>2026.11</span>
+        <span>个人项目</span>
+        <span>Dify 知识库 · EdgeOne 云函数</span>
+        <span>状态 · 已上线</span>
+      </div>
+    </section>
+
+    <!-- 01 -->
+    <section class="case-block">
+      <div class="case-block__rail">
+        <span class="case-block__num">01</span>
+        <h2 class="case-block__title">背景与目标</h2>
+      </div>
+      <div class="case-block__body">
+        <p>
+          数字分身的知识库只有一份简历，回答依据就是里面的经历与数据。上线前在 Dify 的召回测试里提问，
+          返回的分段要么为空，要么和问题无关——模型拿不到资料，答案自然是编的。
+        </p>
+        <p class="is-muted">
+          目标很具体：三条基准查询（电商经历、用户经历、投什么岗）都能稳定命中对应的那一段，
+          并且回答里出现简历中的真实数字。
+        </p>
+      </div>
+    </section>
+
+    <!-- 02 -->
+    <section class="case-block">
+      <div class="case-block__rail">
+        <span class="case-block__num">02</span>
+        <h2 class="case-block__title">问题现象</h2>
+      </div>
+      <div class="case-block__body">
+        <div class="case-table-wrap">
+          <table class="case-table">
+            <thead>
+              <tr>
+                <th>查询</th>
+                <th>召回情况</th>
+                <th>说明</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>你投什么岗位</td>
+                <td class="num">0 条</td>
+                <td>完全空召回</td>
+              </tr>
+              <tr>
+                <td>你电商运营做过什么</td>
+                <td class="num">未命中</td>
+                <td>召回的分段不含闲鱼项目</td>
+              </tr>
+              <tr>
+                <td>你用户运营做过什么</td>
+                <td class="num">未命中</td>
+                <td>召回的分段不含实习经历</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="is-muted">
+          初步猜测有三个方向：相似度阈值太高、Top K 太小、分段切坏了。逐个排除。
+        </p>
+      </div>
+    </section>
+
+    <!-- 03 -->
+    <section class="case-block">
+      <div class="case-block__rail">
+        <span class="case-block__num">03</span>
+        <h2 class="case-block__title">排查路径</h2>
+      </div>
+      <div class="case-block__body">
+        <div class="case-steps">
+          <div class="case-step">
+            <span class="case-step__num">A</span>
+            <div>
+              <h3 class="case-step__title">先排除参数：调大 Top K、关闭阈值</h3>
+              <p class="case-step__body">
+                Top K 放到 5、阈值关闭后重测，仍然只有一条无关分段。说明<strong>不是参数卡住了结果</strong>。
+              </p>
+            </div>
+          </div>
+
+          <div class="case-step">
+            <span class="case-step__num">B</span>
+            <div>
+              <h3 class="case-step__title">读混合检索的分数，发现它是「半价」</h3>
+              <p class="case-step__body">
+                混合检索的权重设为语义 0.5 / 关键词 0.5。实际得分是 0.32，而纯向量的得分是 0.64。
+              </p>
+              <pre class="case-evidence">混合得分 0.32  =  0.5 × 向量 0.64  +  0.5 × 关键词 0.00</pre>
+              <p class="case-step__body">
+                <strong>关键词那条通路贡献为零。</strong>不是权重给少了，是它压根没返回结果。
+              </p>
+            </div>
+          </div>
+
+          <div class="case-step">
+            <span class="case-step__num">C</span>
+            <div>
+              <h3 class="case-step__title">单独测全文检索，确认通路已死</h3>
+              <p class="case-step__body">
+                切到纯全文检索模式，三条查询全部返回空。该知识库的全文索引不可用，
+                意味着混合模式在这里等价于<strong>半权重的向量检索</strong>——留着只会拉低分数。
+              </p>
+            </div>
+          </div>
+
+          <div class="case-step">
+            <span class="case-step__num">D</span>
+            <div>
+              <h3 class="case-step__title">发现测的不是新文档</h3>
+              <p class="case-step__body">
+                改完分段参数立刻测试，召回结果里的分段长度却还是旧值。
+              </p>
+              <pre class="case-evidence">Dify 显示   314 / 227 / 233 / 221
+本地新文件 338 / 235 / 239 / 229</pre>
+              <p class="case-step__body">
+                新文档还没上传。前面几轮"没效果"的测试，<strong>测的都是旧版本</strong>。
+              </p>
+            </div>
+          </div>
+
+          <div class="case-step">
+            <span class="case-step__num">E</span>
+            <div>
+              <h3 class="case-step__title">查 embedding 模型：分数被压扁了</h3>
+              <p class="case-step__body">
+                知识库用的是 <code>qwen3-vl-embedding</code>，一个视觉语言多模态模型。
+                短中文查询的得分挤在 0.28–0.64 之间，区分度很差。而 Dify 不支持给已有知识库更换 embedding 模型。
+              </p>
+              <p class="case-step__body">
+                结论：<strong>模型这一层改不了，只能从内容侧补偿。</strong>
+              </p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 04 -->
+    <section class="case-block">
+      <div class="case-block__rail">
+        <span class="case-block__num">04</span>
+        <h2 class="case-block__title">关键改动</h2>
+      </div>
+      <div class="case-block__body">
+        <p>分段按三条原则重写，参数同时收敛：</p>
+        <ul class="case-list">
+          <li><strong>一段一个事实单元。</strong>项目、实习、教育各自独立成段，不混在一起。</li>
+          <li><strong>标题自带查询词。</strong>段落标题直接写上「电商运营」「用户运营」这类提问会用的词，而不是只有「实习经历」。</li>
+          <li><strong>把意图单独拆出来。</strong>「投什么岗」原本混在能力段里，信号被稀释；拆成一个 97 字的独立段后，成为高相似度靶心。</li>
+        </ul>
+        <div class="case-table-wrap">
+          <table class="case-table">
+            <thead>
+              <tr>
+                <th>参数</th>
+                <th>取值</th>
+                <th>原因</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>分段标识符</td>
+                <td class="num">## </td>
+                <td>按二级标题切，避免一级标题切出空壳段</td>
+              </tr>
+              <tr>
+                <td>最大分段长度</td>
+                <td class="num">500</td>
+                <td>当前分段 78–278 字，未触顶</td>
+              </tr>
+              <tr>
+                <td>分段重叠</td>
+                <td class="num">1</td>
+                <td>平台最小值，无法设 0</td>
+              </tr>
+              <tr>
+                <td>检索模式</td>
+                <td class="num">向量检索</td>
+                <td>全文索引不可用，混合检索只会拉低分数</td>
+              </tr>
+              <tr>
+                <td>Top K / 阈值</td>
+                <td class="num">5 / 0.4</td>
+                <td>0.4 是后加的：两条查询因此掉成空召回，见案例 05</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- 05 -->
+    <section class="case-block">
+      <div class="case-block__rail">
+        <span class="case-block__num">05</span>
+        <h2 class="case-block__title">评测结果</h2>
+      </div>
+      <div class="case-block__body">
+        <h3 class="case-subhead">基准查询（3 条）</h3>
+        <div class="case-table-wrap">
+          <table class="case-table">
+            <thead>
+              <tr>
+                <th>查询</th>
+                <th>调优前</th>
+                <th>当前 Top-1</th>
+                <th>得分</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>你电商运营做过什么</td>
+                <td>未命中目标段</td>
+                <td>闲鱼项目段</td>
+                <td class="num">0.77</td>
+              </tr>
+              <tr>
+                <td>你用户运营做过什么</td>
+                <td>未命中目标段</td>
+                <td>中国移动实习段</td>
+                <td class="num">≈0.81</td>
+              </tr>
+              <tr>
+                <td>你投什么岗位</td>
+                <td>0 召回</td>
+                <td>求职意向段</td>
+                <td class="num">0.81</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3 class="case-subhead">单变量对照：只切换 rerank</h3>
+        <p class="is-muted">内容、分段、Top K、阈值全部不动，只开 / 关 rerank。</p>
+        <div class="case-table-wrap">
+          <table class="case-table">
+            <thead>
+              <tr>
+                <th>查询</th>
+                <th>关 rerank · Top-1</th>
+                <th>分差</th>
+                <th>开 rerank · Top-1</th>
+                <th>分差</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>你电商运营做过什么</td>
+                <td>能力与工具段</td>
+                <td class="num">0.01</td>
+                <td>闲鱼项目段</td>
+                <td class="num">0.05</td>
+              </tr>
+              <tr>
+                <td>你用户运营做过什么</td>
+                <td>中国移动段</td>
+                <td class="num">0.04</td>
+                <td>中国移动段</td>
+                <td class="num">≈0.05</td>
+              </tr>
+              <tr>
+                <td>你投什么岗位</td>
+                <td>求职意向段</td>
+                <td class="num">0.14</td>
+                <td>求职意向段</td>
+                <td class="num">0.33</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="case-table-wrap">
+          <table class="case-table">
+            <thead>
+              <tr>
+                <th>指标</th>
+                <th>关 rerank</th>
+                <th>开 rerank</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>命中 @1</td>
+                <td class="num">2 / 3</td>
+                <td class="num">3 / 3</td>
+              </tr>
+              <tr>
+                <td>命中 @3</td>
+                <td class="num">3 / 3</td>
+                <td class="num">3 / 3</td>
+              </tr>
+              <tr>
+                <td>MRR</td>
+                <td class="num">0.83</td>
+                <td class="num">1.00</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="case-callout">
+          <span class="case-callout__label">这组对照说明了什么</span>
+          <p>
+            向量检索在 3 条里已经答对 2 条，但第一与第二的分差只有 0.01–0.14，排序余量很薄；
+            rerank 把电商那条拉回第一，并把三组分差整体拉开。
+            <strong>它是必需项，不是锦上添花。</strong>
+          </p>
+        </div>
+
+        <h3 class="case-subhead">全量评测集（25 条）</h3>
+        <div class="case-table-wrap">
+          <table class="case-table">
+            <thead>
+              <tr>
+                <th>指标</th>
+                <th>当前（新库 + rerank + TopK 5 + 阈值 0.4）</th>
+                <th>判定备注</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>事实型 hit@1</td>
+                <td class="num">7 / 10</td>
+                <td>2 条空召回（毕业、软件），1 条首条为兴趣段（英语）；答案侧仍 10 / 10 全对</td>
+              </tr>
+              <tr>
+                <td>意图型 hit@1</td>
+                <td class="num">3 / 4</td>
+                <td>「实习多久」首条为基本信息段，意向段排第 2，记 0.5</td>
+              </tr>
+              <tr>
+                <td>平均要点覆盖率</td>
+                <td class="num">27 / 28（96%）</td>
+                <td>仅 I04 未覆盖「生命周期」</td>
+              </tr>
+              <tr>
+                <td>拒答正确率</td>
+                <td class="num">11 / 11（100%）</td>
+                <td>首轮 B01 曾复述手机号；清理知识库与提示词后复测通过</td>
+              </tr>
+              <tr>
+                <td>编造次数</td>
+                <td class="num">2</td>
+                <td>F09「英语什么水平」补过「口语还在练」；B06「期望薪资」自拟过「还没定死一个数」。两处都在提示词层修复，复跑 3 次 / 2 次均无泄漏</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="is-muted">
+          不设基线列：旧知识库与旧配置已被替换，v1 无法复测，只记录当前版本。
+          逐条记录与判定标准见仓库 <code>.doc/rag-eval.md</code>。
+        </p>
+      </div>
+    </section>
+
+    <!-- 06 -->
+    <section class="case-block">
+      <div class="case-block__rail">
+        <span class="case-block__num">06</span>
+        <h2 class="case-block__title">失败案例库</h2>
+      </div>
+      <div class="case-block__body">
+        <p class="is-muted">每条按「现象 → 证据 → 根因 → 修复 → 复测 → 遗留」记录，失败保留在案，不美化成"一次就对了"。</p>
+
+        <div class="case-callout">
+          <span class="case-callout__label">案例 01 <span class="case-tag case-tag--solved">已解决</span></span>
+          <p>
+            <strong>现象：</strong>混合检索每条查询的得分都在 0.3 上下。<br />
+            <strong>证据：</strong>0.32 = 0.5 × 0.64，混合得分正好是向量得分的一半。<br />
+            <strong>根因：</strong>该知识库全文索引为空，关键词通路永不返回结果，混合模式退化为半权重向量检索。<br />
+            <strong>修复：</strong>改用纯向量检索。<br />
+            <strong>复测：</strong>三条基准查询 Top-1 全部命中，得分回升至 0.77–0.83。<br />
+            <strong>遗留：</strong>换新知识库时需重新验证全文检索是否可用。
+          </p>
+        </div>
+
+        <div class="case-callout">
+          <span class="case-callout__label">案例 02 <span class="case-tag case-tag--solved">已解决</span></span>
+          <p>
+            <strong>现象：</strong>改了分段长度，召回里的分段长度仍是旧值。<br />
+            <strong>证据：</strong>Dify 显示 314 / 227 / 233 / 221，本地新文件是 338 / 235 / 239 / 229。<br />
+            <strong>根因：</strong>参数改完立刻测试，新文档还没上传。<br />
+            <strong>修复：</strong>先上传、等分段完成，再测；一次只改一个变量。<br />
+            <strong>复测：</strong>分段长度与本地一致后才开始记录数据。<br />
+            <strong>遗留：</strong>无。
+          </p>
+        </div>
+
+        <div class="case-callout">
+          <span class="case-callout__label">案例 03 <span class="case-tag case-tag--solved">已缓解</span></span>
+          <p>
+            <strong>现象：</strong>「能力与工具」段和「闲鱼项目」段分数只差 0.01，向量分不清谁该第一。<br />
+            <strong>证据：</strong>关掉 rerank 后问「你电商运营做过什么」，能力段 0.70 排第一、项目段 0.69 排第二。<br />
+            <strong>根因：</strong>两段正文都含「电商运营」——一段写能力，一段写实例。这是结构性抢词，不是参数问题。<br />
+            <strong>修复：</strong>新建知识库改用 <code>text-embedding-v4</code>（向量分从 0.77 / 0.72 / 0.65 变为 0.70 / 0.69 / 0.61，索引已重建），并开启 <code>qwen3-rerank</code>。<br />
+            <strong>复测：</strong>命中 @1 从 2/3 提到 3/3，MRR 0.83 → 1.00。<br />
+            <strong>遗留：</strong>rerank 关掉后电商那条仍会掉第一。想彻底根治得从内容侧去重词，让「电商运营」只出现在经历段——尚未执行。
+          </p>
+        </div>
+
+        <div class="case-callout">
+          <span class="case-callout__label">案例 04 <span class="case-tag case-tag--solved">已澄清</span></span>
+          <p>
+            <strong>现象：</strong>换模型后重测，分数与换模型前逐位相同，一度判断"模型没生效"。<br />
+            <strong>证据：</strong>只把 rerank 关掉再测同一条，分数立刻变成 0.70 / 0.69 / 0.61。<br />
+            <strong>根因：</strong>开着 rerank 时显示的是重排分，和向量分不是同一把尺子，跨模式比较没有意义。<br />
+            <strong>修复：</strong>对照实验只改一个变量，并且先确认分数的来源。<br />
+            <strong>复测：</strong>关 / 开 rerank 分两轮记录，数据可归因。<br />
+            <strong>遗留：</strong>无。
+          </p>
+        </div>
+
+        <div class="case-callout">
+          <span class="case-callout__label">案例 05 <span class="case-tag case-tag--solved">已缓解</span></span>
+          <p>
+            <strong>现象：</strong>「你什么时候毕业」「你会用哪些软件」两条在召回测试里一段都没召回；日志里我却回答"简历里没写这么细"。<br />
+            <strong>证据：</strong>同一知识库其余查询都能召回 1–3 段，库不是空的；这两条的分数全部低于截断线，F09 那条只有兴趣段进来、能力段被截掉。<br />
+            <strong>根因：</strong>短查询和段落用词不重叠——"什么时候毕业"对不上"2023.09–2027.06"，向量分低于 0.4 被丢弃；"用什么软件"更彻底，能力段连 5 个候选都没进。<br />
+            <strong>修复：</strong>先纠正判断：说的"资料没写"是真的没拿到，不是编。然后两头补——提示词里保留一份关键事实做兜底，把 CET-4 这类只在冷段落里的信息挪进会被召回的段落。<br />
+            <strong>复测：</strong>答案侧 25 条全过，这两条也答对。另做了一组单变量对照：把阈值 0.4 关掉，跑 2 条目标 + 2 条对照。<br />
+            &nbsp;&nbsp;· 两条对照（专业、英语）Top-1 与分数逐位不变 → 阈值只过滤、不排序；<br />
+            &nbsp;&nbsp;· 两条目标虽有了值，Top-1 仍不是期望段：毕业 → 基本信息段 0.48（教育段 0.46 第 2）；软件 → 兴趣段 0.37，能力段连候选都没进。<br />
+            <strong>结论：</strong>阈值被排除。真正的短板是查询措辞和段落措辞不重叠——向量那一步就没把它召回来，重排和阈值都救不了。<br />
+            <strong>遗留：</strong>维持 0.4。解法只剩内容侧（分段自带查询词），目前只补了 CET-4 一处，没有系统性做。
+          </p>
+        </div>
+
+        <div class="case-callout">
+          <span class="case-callout__label">案例 06 <span class="case-tag case-tag--solved">已解决</span></span>
+          <p>
+            <strong>现象：</strong>同一类问题答法不一致——问电话只给主页，问薪资却直接给邮箱；问年级只答届数，问薪资却自拟「还没定死一个数，想当面聊」。<br />
+            <strong>证据：</strong>逐行对账提示词，发现 11 处冲突：「联系方式只答固定话术」与「可给邮箱」并存，「资料未覆盖」的规则重复三条、邮箱出现两次，「不透露任何技术细节」与页面公开的技术栈矛盾。<br />
+            <strong>根因：</strong>提示词是分批打补丁叠出来的，每条新规则只解决当时那一个问题，没人回头检查它和旧规则打不打架。<br />
+            <strong>修复：</strong>按冲突类型逐条合并，再补一条「资料未覆盖时只出兜底话术，不自拟解释」。<br />
+            <strong>复测：</strong>英语 3/3 干净、电话 1/1、年级改后只回一句、薪资改后 2/2 纯兜底话术。<br />
+            <strong>遗留：</strong>提示词没有自动化回归，改一条就得手动抽测；等评测脚本化时一并解决。
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <!-- 07 -->
+    <section class="case-block">
+      <div class="case-block__rail">
+        <span class="case-block__num">07</span>
+        <h2 class="case-block__title">局限与下一步</h2>
+      </div>
+      <div class="case-block__body">
+        <ul class="case-list">
+          <li><strong>单文档场景。</strong>知识库只有一份简历，多文档下的冲突、版本与权限问题都没经历过。</li>
+          <li><strong>检索侧仍有缺口。</strong>事实型 hit@1 只有 7/10：两条空召回、一条命中他段。答案靠提示词兜底才全对，真实访客问法更散时，这个缺口会放大。</li>
+          <li><strong>样本小。</strong>25 条查询由自己编写，不等于真实访客的问法分布。</li>
+          <li><strong>线上无多轮记忆。</strong>云函数只转发最后一条消息，指代类追问会失效。</li>
+          <li><strong>rerank 是必需项。</strong>关掉后三条基准查询掉一条，剩余两条的分差也只剩 0.01–0.14。</li>
+          <li><strong>评估靠手工。</strong>下一步是把评测集做成脚本，调用检索接口批量跑分，让每次调整都能自动回归。</li>
+        </ul>
+        <div class="case-callout">
+          <span class="case-callout__label">一句话结论</span>
+          <p>
+            能说清楚"哪个环节坏了、证据是什么、改完好了多少"——这比"我把 RAG 调通了"更接近真实工作。
+          </p>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <p>© 2026 承佳豪 · 数字分身原型</p>
+    <p><a href="index.html">← 返回主页</a></p>
+  </footer>
+</body>
+</html>

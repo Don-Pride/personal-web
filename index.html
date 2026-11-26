@@ -14,6 +14,7 @@
     <nav class="nav__links" aria-label="页面导航">
       <a href="#about">关于</a>
       <a href="#works">作品</a>
+      <a href="rag.html">案例</a>
       <a href="#contact">联系</a>
       <a href="#chat" class="nav__cta">数字分身</a>
     </nav>
@@ -25,7 +26,7 @@
       <div class="hero__text">
         <p class="hero__eyebrow">Personal Portfolio / 2026</p>
         <h1 class="hero__name">承佳豪</h1>
-        <p class="hero__tagline">一个正在学习AI开发应用的行业新人</p>
+        <p class="hero__tagline">主攻电商与用户运营，AI 应用是我的第二方向</p>
         <div class="hero__actions">
           <a class="btn btn--primary" href="#chat">和数字分身聊聊<span class="btn__arrow" aria-hidden="true">→</span></a>
           <a class="btn btn--ghost" href="#about">先了解我</a>
@@ -56,8 +57,8 @@
           <h3 class="info-card__label">身份</h3>
           <p class="info-card__value">设计专业应届生</p>
           <ul class="info-card__list">
-            <li>电商运营方向</li>
-            <li>AI 开发应用方向</li>
+            <li>电商运营、用户运营（主线）</li>
+            <li>AI 应用开发（第二方向）</li>
           </ul>
         </article>
 
@@ -171,6 +172,10 @@
           </div>
         </article>
       </div>
+
+      <p class="works__more">
+        <a href="rag.html">W-02 的 RAG 检索调优与评估案例<span aria-hidden="true">→</span></a>
+      </p>
     </section>
 
     <!-- 数字分身聊天区 -->
@@ -181,13 +186,13 @@
         <span class="section-head__line" aria-hidden="true"></span>
       </div>
 
-      <p class="chat__intro">基于我的简历与公开作品资料搭建的数字分身，用来回答关于我的转型、项目与技能的问题。</p>
+      <p class="chat__intro">基于我的简历与公开作品资料搭建的数字分身，用来回答关于我的求职方向、项目与技能的问题。</p>
 
       <div class="chat__scope">
         <div class="chat__scope-col">
           <h3 class="chat__scope-label">可以问</h3>
           <ul class="chat__scope-list">
-            <li>转型原因</li>
+            <li>求职方向</li>
             <li>项目细节</li>
             <li>技能栈</li>
             <li>AI 应用实践</li>
@@ -209,7 +214,7 @@
         <div id="chatMessages" class="chat__messages" aria-live="polite">
           <div class="msg msg--bot">
             <div class="msg__avatar">承</div>
-            <div class="msg__bubble">嗨，我是承佳豪的数字分身。关于我的转型、项目、技能或合作意向，都可以问我。</div>
+            <div class="msg__bubble">嗨，我是承佳豪的数字分身。关于我的求职方向、项目、技能或合作意向，都可以问我。</div>
           </div>
         </div>
 
@@ -218,7 +223,7 @@
             id="chatInput"
             class="chat__input"
             type="text"
-            placeholder="试试问我：为什么转行、做过什么项目…"
+            placeholder="试试问我：想找什么岗位、做过什么项目…"
             autocomplete="off"
             aria-label="输入你的问题"
           />

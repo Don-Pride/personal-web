@@ -25,10 +25,9 @@ const ROOT_DIR = __dirname;
 const STATIC_FILES = {
   '/': 'index.html',
   '/index.html': 'index.html',
+  '/rag.html': 'rag.html',
   '/styles.css': 'styles.css',
   '/script.js': 'script.js',
-  '/avatar.jpg': 'avatar.jpg',
-  '/resume.pdf': 'resume.pdf',
 };
 
 // 数字分身人设（system prompt）：唯一来源是 .doc/system.md，线上 Dify 知识库也用同一份
