@@ -43,6 +43,20 @@ export async function onRequestPost(context) {
     return json(400, { error: '没有可用的消息内容' });
   }
 
+  // 取最后一条用户消息作为提问（原实现直接取数组末项，末项是助手消息时会问错内容）
+  const lastUser = [...cleaned].reverse().find((m) => m.role === 'user');
+  const query = lastUser ? lastUser.content : '';
+  if (!query) {
+    return json(400, { error: 'messages 里没有用户提问' });
+  }
+
+  // 客户端编码不对（如命令行按 GBK 发中文）会解码出替换字符，这种问题检索只会得到噪音，
+  // 直接拒绝，既不误导访客，也不消耗 Dify 额度
+  if (query.includes('\uFFFD')) {
+    console.warn('编码异常请求已拒绝，query 长度 ' + query.length);
+    return json(400, { error: '问题文本编码异常，请确认客户端以 UTF-8 发送 JSON（浏览器访问最稳妥）' });
+  }
+
   // 1. 从环境变量读取 Dify 的配置
   const difyBaseUrl = (env && env.DIFY_API_URL) || 'https://api.dify.ai/v1';
   const difyApiKey = env && env.DIFY_API_KEY;
@@ -55,8 +69,7 @@ export async function onRequestPost(context) {
   // 3. 构建发给 Dify 的请求体
   const difyPayload = {
     inputs: {}, 
-    // 取用户最后一条消息作为提问
-    query: body.messages[body.messages.length - 1].content, 
+    query: query,
     response_mode: "blocking", 
     conversation_id: "", 
     user: "web-visitor" 
