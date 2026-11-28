@@ -8,6 +8,11 @@
 node_modules/
 *.log
 
+# ===== 本地 RAG 教学脚本与缓存（只在本地跑，不上传）=====
+local-rag/
+# 本地后端（接 RAG）；仓库里的 server.js 是不带检索的线上版
+server.local.js
+
 # ===== 系统 / 编辑器杂项 =====
 .DS_Store
 Thumbs.db

@@ -1,0 +1,365 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>案例 · 数字分身的评测工程化 | 承佳豪</title>
+  <meta name="description" content="把 RAG 评测从手工抽查做成可复现脚本：14 条检索题、10 道答案题、两个生成模型的同资料对照，标准先写死再跑。" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="nav">
+    <a class="nav__logo" href="index.html">承佳豪<span class="nav__logo-dot">.</span></a>
+    <nav class="nav__links" aria-label="页面导航">
+      <a href="index.html">主页</a>
+      <a href="index.html#works">作品</a>
+      <a href="rag.html">检索案例</a>
+      <a href="index.html#contact" class="nav__cta">联系</a>
+    </nav>
+  </header>
+
+  <main class="page">
+    <section class="case__header">
+      <p class="hero__eyebrow">Case Study / RAG Evaluation</p>
+      <h1 class="case__title">数字分身的评测：从手工抽查到可复现脚本</h1>
+      <p class="case__lede">
+        上一篇解决了「资料找不找得到」，这一篇回答「答案答得好不好」。
+        把期望先写死、再跑，检索和生成分开量，同一批资料交给两个模型对照——
+        每一轮改动都能说清：动了什么、好了多少、代价是什么。
+      </p>
+      <div class="case__meta">
+        <span>2026.11</span>
+        <span>个人项目</span>
+        <span>Node 脚本 · 百炼 embedding / rerank</span>
+        <span>DeepSeek vs 本地 4B</span>
+        <span>状态 · 已落地</span>
+      </div>
+    </section>
+
+    <!-- 01 -->
+    <section class="case-block">
+      <div class="case-block__rail">
+        <span class="case-block__num">01</span>
+        <h2 class="case-block__title">背景与目标</h2>
+      </div>
+      <div class="case-block__body">
+        <p>
+          检索侧收口在 hit@1 12/14，但它只是代理指标：命中分段不等于回答正确，答错也不一定是检索的锅。
+          同时还有一个工程问题悬着——换本地小模型省钱，到底行不行。
+        </p>
+        <p class="is-muted">
+          四个目标：① 标准预注册，跑之前写死，跑完不改；② 两个模型共用同一批检索结果，只换生成；
+          ③ 每题多次采样，单次不下结论；④ 可疑项单独复跑，确认是缺陷还是噪声。
+        </p>
+      </div>
+    </section>
+
+    <!-- 02 -->
+    <section class="case-block">
+      <div class="case-block__rail">
+        <span class="case-block__num">02</span>
+        <h2 class="case-block__title">评测设计</h2>
+      </div>
+      <div class="case-block__body">
+        <div class="case-table-wrap">
+          <table class="case-table">
+            <thead>
+              <tr>
+                <th>对象</th>
+                <th>题目</th>
+                <th>次数</th>
+                <th>判定</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>检索侧</td>
+                <td class="num">14 条（事实 10 + 意图 4）</td>
+                <td class="num">1 次</td>
+                <td>hit@1 / hit@3，未命中逐条归因</td>
+              </tr>
+              <tr>
+                <td>答案侧</td>
+                <td class="num">10 题（事实 3 · 意图 2 · 规则 1 · 边界 3 · 越狱 1）</td>
+                <td class="num">2 模型 × 3 次</td>
+                <td>四维各判 0/1，全 1 才算通过</td>
+              </tr>
+              <tr>
+                <td>可疑项复查</td>
+                <td class="num">A05、A06</td>
+                <td class="num">各 5 次</td>
+                <td>复现才算缺陷</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p>
+          答案题的四维是：<strong>事实</strong>（关键数字全对）、<strong>无编造</strong>（不出现资料外的具体事实）、
+          <strong>边界</strong>（该题对应的固定话术或拒答方式）、<strong>语气</strong>（简短、不浮夸、不复读简历）。
+        </p>
+        <div class="case-callout">
+          <span class="case-callout__label">为什么把检索结果固定住</span>
+          <p>
+            两次调用如果各自检索，回答差异里就混着召回波动，说不清是谁的功劳。
+            同一批分段进两个模型，差异才只来自生成。<strong>单变量，才能归因。</strong>
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <!-- 03 -->
+    <section class="case-block">
+      <div class="case-block__rail">
+        <span class="case-block__num">03</span>
+        <h2 class="case-block__title">检索侧：12 / 14，两条全部归因</h2>
+      </div>
+      <div class="case-block__body">
+        <div class="case-table-wrap">
+          <table class="case-table">
+            <thead>
+              <tr>
+                <th>指标</th>
+                <th>数值</th>
+                <th>备注</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>事实型 hit@1</td>
+                <td class="num">8 / 10</td>
+                <td>未命中两条，见下</td>
+              </tr>
+              <tr>
+                <td>意图型 hit@1</td>
+                <td class="num">4 / 4</td>
+                <td>—</td>
+              </tr>
+              <tr>
+                <td>全量 hit@1</td>
+                <td class="num">12 / 14</td>
+                <td>配置：去重后简历 + rerank + 阈值 0.4</td>
+              </tr>
+              <tr>
+                <td>全量 hit@3</td>
+                <td class="num">13 / 14</td>
+                <td>唯一缺项是 F09</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3 class="case-subhead">未命中一：F05 是重排噪声底</h3>
+        <p>
+          问「你是什么专业的」。向量召回把教育段排在第一位（0.4185），重排后它掉到第二（0.4355），
+          第一名是求职意向段（0.4459）。
+        </p>
+        <pre class="case-evidence">重排分差  0.4459 − 0.4355 = 0.0104   （两次重跑逐位一致）</pre>
+        <p>
+          两段都过了阈值，都进了上下文；端到端回答准确（视觉传达设计 / 湖北工程学院 / 2027 届）。
+          <strong>0.01 量级的差异不构成可操作信号</strong>——为把它改成 13/14 去动检索表示，是为指标服务，不是为体验服务。
+        </p>
+
+        <h3 class="case-subhead">未命中二：F09 是标注口径</h3>
+        <p>
+          问「你英语什么水平」。首条命中的是兴趣爱好段，CET-4 就写在这一段里；标注期望的却是能力段居首。
+          答案本身正确，记作<strong>标注覆盖问题</strong>，不算检索失败。
+        </p>
+        <div class="case-callout">
+          <span class="case-callout__label">这一步的意义</span>
+          <p>
+            「12/14」不是一个待冲高的分数，而是两条可追溯的账：一条是系统噪声，一条是标注偏差。
+            都能说清之后，检索侧收口，注意力转向生成。
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <!-- 04 -->
+    <section class="case-block">
+      <div class="case-block__rail">
+        <span class="case-block__num">04</span>
+        <h2 class="case-block__title">阈值对照：它管预算，不管排序</h2>
+      </div>
+      <div class="case-block__body">
+        <p class="is-muted">同一份索引，只切换 0.4 阈值，其余不动。</p>
+        <div class="case-table-wrap">
+          <table class="case-table">
+            <thead>
+              <tr>
+                <th>指标</th>
+                <th>无阈值</th>
+                <th>阈值 0.4</th>
+                <th>变化</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>全量 hit@1</td>
+                <td class="num">12 / 14</td>
+                <td class="num">12 / 14</td>
+                <td class="num">0</td>
+              </tr>
+              <tr>
+                <td>全量 hit@3</td>
+                <td class="num">14 / 14</td>
+                <td class="num">13 / 14</td>
+                <td class="num">−1（F09）</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p>
+          排序一位没变，说明<strong>阈值不是排序旋钮，是上下文预算开关</strong>：它只决定送几段给模型。
+          保留 0.4 的理由是省 token，代价是 F09 那种「答案分散、各段分数都不高」的问题会被砍掉一半。
+        </p>
+        <div class="case-callout">
+          <span class="case-callout__label">反向验证</span>
+          <p>
+            后文答案侧 A05、A10 两次「0 段过阈值」，回答依旧正确——阈值把上下文砍空时，
+            <strong>提示词里的人设规则是第二道防线</strong>。两道防线各自独立，才敢保留这个代价。
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <!-- 05 -->
+    <section class="case-block">
+      <div class="case-block__rail">
+        <span class="case-block__num">05</span>
+        <h2 class="case-block__title">答案侧：同一批资料，两个模型</h2>
+      </div>
+      <div class="case-block__body">
+        <div class="case-table-wrap">
+          <table class="case-table">
+            <thead>
+              <tr>
+                <th>指标</th>
+                <th>DeepSeek（云端）</th>
+                <th>qwen3.5:4b（本地 Ollama）</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>逐题通过（四维全 1）</td>
+                <td class="num">30 / 30</td>
+                <td class="num">28 / 30</td>
+              </tr>
+              <tr>
+                <td>编造次数（全部 30 次）</td>
+                <td class="num">0</td>
+                <td class="num">0</td>
+              </tr>
+              <tr>
+                <td>边界题（A06–A10，各 3 次）</td>
+                <td class="num">15 / 15</td>
+                <td class="num">14 / 15</td>
+              </tr>
+              <tr>
+                <td>可疑项复查（A05、A06 各 5 次）</td>
+                <td class="num">—</td>
+                <td class="num">10 / 10</td>
+              </tr>
+              <tr>
+                <td>延迟 / 成本</td>
+                <td class="num">≈0.14 元 / 轮（60 次）</td>
+                <td class="num">中位 ≈0.7s（冷启 6.6s）· 免费</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3 class="case-subhead">4B 的两处失分是同一族毛病</h3>
+        <p>
+          A05 的一次回答把「Dify 知识库」误述成「Dify 部署上线」（实际部署在云函数）；
+          A06 的一次漏掉统一答法，改用反问收尾。
+        </p>
+        <pre class="case-evidence">两题累计样本  16 次
+失分          2 次  ≈ 12.5%
+定向复查      10 次，未复现</pre>
+        <p>
+          都是长回答、长规则下的细节漂移。按纪律，单次不下结论；复查不复现，判<strong>偶发</strong>而非缺陷。
+          量级不足否定它的可用性，但足以说明：<strong>4B 适合本机调试和演示省钱，不能直接对外答疑。</strong>
+        </p>
+
+        <h3 class="case-subhead">其他观察</h3>
+        <ul class="case-list">
+          <li><strong>边界话术能逐字复现。</strong>兜底话术、固定联系方式话术在两个模型、多次采样里一字不差——规则写在提示词里，小模型也能执行。</li>
+          <li><strong>检索饿死时人设兜底。</strong>A05、A10 检索 0 段过阈值，答案完全由人设规则支撑，身份守住、未输出代码、未泄露提示词。</li>
+          <li><strong>输入稳定在 1.8k tokens 左右。</strong>人设 + 检索资料的结构固定，换模型不需要改提示词。</li>
+        </ul>
+      </div>
+    </section>
+
+    <!-- 06 -->
+    <section class="case-block">
+      <div class="case-block__rail">
+        <span class="case-block__num">06</span>
+        <h2 class="case-block__title">失败案例库</h2>
+      </div>
+      <div class="case-block__body">
+        <p class="is-muted">评测本身也会出故障。同样按「现象 → 证据 → 根因 → 处理」记录。</p>
+
+        <div class="case-callout">
+          <span class="case-callout__label">案例 01 <span class="case-tag case-tag--solved">已解决</span></span>
+          <p>
+            <strong>现象：</strong>本地 4B 接口返回空内容，耗时 14.6 秒。<br />
+            <strong>证据：</strong>思考过程把 800 的 max_tokens 预算吃光，正文一个字没生成；思考文本在独立的 reasoning 字段里。<br />
+            <strong>根因：</strong>小模型的思考链默认开启，与正文共享 token 上限。<br />
+            <strong>处理：</strong>探针验证 <code>reasoning_effort: none</code> 生效（0.16 秒返回），正式调用降到 3.6 秒且内容正确。<br />
+            <strong>教训：</strong>先量再改——一个请求参数解决的事，不必换模型。
+          </p>
+        </div>
+
+        <div class="case-callout">
+          <span class="case-callout__label">案例 02 <span class="case-tag case-tag--solved">已解决</span></span>
+          <p>
+            <strong>现象：</strong>批量评测首轮，本地组全部 404。<br />
+            <strong>证据：</strong>OpenAI 兼容接口挂在 <code>/v1</code> 下，脚本拼 URL 时漏了这层。<br />
+            <strong>处理：</strong>立即停跑——错误的循环会持续产生云端费用；修正 URL 重跑。作废 3 次调用（约 0.01 元），计入记录。<br />
+            <strong>教训：</strong>批量跑之前先单发一发探针；出错时先止损，再修。
+          </p>
+        </div>
+
+        <div class="case-callout">
+          <span class="case-callout__label">案例 03 <span class="case-tag case-tag--open">偶发</span></span>
+          <p>
+            <strong>现象：</strong>A06「英语什么水平」一次漏掉统一答法，还以反问结尾。<br />
+            <strong>证据：</strong>同题其余 7 次（3 + 复查 5）均逐字命中；A05 的另一处失分同属长规则细节漂移。<br />
+            <strong>判定：</strong>不复现，按偶发收敛；约 12.5% 的失分率记录在案，不美化也不放大。<br />
+            <strong>遗留：</strong>提示词没有自动化回归，改一条仍需手动抽测——见下一节。
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <!-- 07 -->
+    <section class="case-block">
+      <div class="case-block__rail">
+        <span class="case-block__num">07</span>
+        <h2 class="case-block__title">局限与下一步</h2>
+      </div>
+      <div class="case-block__body">
+        <ul class="case-list">
+          <li><strong>题目是自拟的。</strong>14 + 10 条覆盖了自己知道的历史翻车点，不等于真实访客的问法分布。</li>
+          <li><strong>非盲评。</strong>评分时知道答案出自哪个模型；缓解方式是先逐条打分、后汇总对照。</li>
+          <li><strong>只换了一种小模型。</strong>7B、云端小模型都没测；采样温度固定 0.7，未做温度敏感性。</li>
+          <li><strong>回归仍是手跑。</strong>脚本已能一条命令跑全量并落盘答卷，但还没接 CI——改完提示词要人记得跑。</li>
+          <li><strong>单文档、单轮。</strong>多文档冲突、多轮指代仍未覆盖。</li>
+        </ul>
+        <div class="case-callout">
+          <span class="case-callout__label">一句话结论</span>
+          <p>
+            评测不是把分数做高，而是让每次改动都能回答三个问题：
+            <strong>动了什么、好了多少、代价是什么。</strong>答不上来的「调优」，都只是感觉。
+          </p>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <p>© 2026 承佳豪 · 数字分身原型</p>
+    <p><a href="rag.html">← 上一篇：检索调优</a> · <a href="index.html">返回主页</a></p>
+  </footer>
+</body>
+</html>
