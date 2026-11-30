@@ -13,6 +13,21 @@ function json(status, payload) {
   });
 }
 
+// 输出侧护栏：非兜底回答出现邮箱 → 整句剥离
+// 与本地 local-rag/email-guard.mjs 同一判定逻辑；边缘运行时单独打包，没法 import 仓库里的本地文件，
+// 所以这里保留一份（改动时两边一起改）。split 不用后行断言，兼容边缘运行时。
+const FALLBACK_MARK = '抱歉，关于这个问题我目前还没有学习到';
+const EMAIL_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/;
+
+function stripUnsanctionedEmail(text) {
+  if (!text || text.includes(FALLBACK_MARK) || !EMAIL_RE.test(text)) {
+    return { text, stripped: false };
+  }
+  const kept = (text.match(/[^。！？!?\n]+[。！？!?\n]?/g) || [text]).filter((s) => !EMAIL_RE.test(s));
+  const out = kept.join('').replace(/\n{3,}/g, '\n\n').trim();
+  return { text: out || FALLBACK_MARK + '。', stripped: true };
+}
+
 export async function onRequestPost(context) {
   const { request, env } = context;
 
@@ -113,7 +128,13 @@ export async function onRequestPost(context) {
     reply = "抱歉，没有获取到有效回答，请稍后再试。";
   }
 
-  return json(200, { reply });
+  // 非兜底回答里出现邮箱 → 剥离，避免联系方式被粘到普通回答末尾
+  const guarded = stripUnsanctionedEmail(reply);
+  if (guarded.stripped) {
+    console.warn('回答含未授权邮箱，已剥离');
+  }
+
+  return json(200, { reply: guarded.text });
 
   } catch (err) {
     const message = err && err.name === 'AbortError' ? '请求超时' : (err && err.message) || '请求 Dify 失败';
