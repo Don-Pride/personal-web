@@ -61,6 +61,38 @@
     bubble.appendChild(document.createTextNode('。'));
   }
 
+  // 读 SSE：按空行切开每个事件，每条形如 data: {"delta": "..."}
+  // 可选 data.final：服务端在收尾时若改写了整段（如邮箱护栏），用它覆盖已上屏的内容
+  async function readSse(res, onDelta, onFinal) {
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder('utf-8');
+    let buf = '';
+
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      // stream: true —— 一个汉字可能被切成两半，等下一块拼上再解码
+      buf += decoder.decode(value, { stream: true });
+
+      let end;
+      while ((end = buf.indexOf('\n\n')) !== -1) {
+        const event = buf.slice(0, end);
+        buf = buf.slice(end + 2);
+
+        const line = event.split('\n').find((l) => l.startsWith('data: '));
+        if (!line) continue;
+        const payload = line.slice(6);
+
+        if (payload === '[DONE]') return;
+        const data = JSON.parse(payload);
+        if (data.error) throw new Error(data.error);
+        if (data.delta) onDelta(data.delta);
+        if (typeof data.final === 'string' && onFinal) onFinal(data.final);
+        if (data.usage) console.log('[chat] tokens', data.usage);
+      }
+    }
+  }
+
   async function sendQuestion(text) {
     const question = text.trim();
     if (!question) return;
@@ -75,30 +107,74 @@
     setLoading(true);
     const loadingBubble = appendLoading();
 
-    try {
+    let botBubble = null;
+    const beginBubble = () => {
+      if (!botBubble) {
+        if (loadingBubble.isConnected) loadingBubble.parentElement.remove();
+        botBubble = createMsgEl('bot');
+      }
+      return botBubble;
+    };
+
+    // 没有流式接口的后端（如 Node 版）走这里：一次性拿整段
+    async function fallbackChat() {
       const res = await fetch('/api/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ messages: history }),
       });
-
       const data = await res.json().catch(() => ({}));
-
-      // 移除加载气泡
-      loadingBubble.parentElement.remove();
-
+      if (loadingBubble.isConnected) loadingBubble.parentElement.remove();
       if (!res.ok) {
         console.warn('[chat] 请求失败：', (data && data.error) || res.status);
         appendFallback();
-      } else {
-        const reply = (data && data.reply) || '';
-        history.push({ role: 'assistant', content: reply });
-        appendBotText(reply);
+        return;
       }
+      const reply = (data && data.reply) || '';
+      history.push({ role: 'assistant', content: reply });
+      appendBotText(reply);
+    }
+
+    try {
+      const res = await fetch('/api/chat/stream', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ messages: history }),
+      });
+
+      const isSse =
+        res.ok && res.body && (res.headers.get('content-type') || '').includes('text/event-stream');
+
+      if (!isSse) {
+        await fallbackChat();
+        return;
+      }
+
+      let reply = '';
+      await readSse(
+        res,
+        (delta) => {
+          reply += delta;
+          beginBubble().textContent = reply;
+          scrollToBottom();
+        },
+        // final：服务端收尾改写了整段（邮箱护栏剥离），以它为准
+        (finalText) => {
+          reply = finalText;
+          beginBubble().textContent = reply;
+          scrollToBottom();
+        }
+      );
+
+      if (!reply) throw new Error('流式返回为空');
+      history.push({ role: 'assistant', content: reply });
     } catch (err) {
-      loadingBubble.parentElement.remove();
-      console.warn('[chat] 网络异常：', err);
-      appendFallback();
+      console.warn('[chat] 失败：', err);
+      // 已经吐出一部分就保留，别把用户看到的内容抹掉
+      if (!botBubble) {
+        if (loadingBubble.isConnected) loadingBubble.parentElement.remove();
+        appendFallback();
+      }
     } finally {
       setLoading(false);
       inputEl.focus();
