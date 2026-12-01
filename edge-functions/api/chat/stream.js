@@ -50,6 +50,38 @@ function makeThinkFilter() {
   };
 }
 
+// Dify 的思考模型会在流开头塞「<!--dify-deepseek-reasoning--> + 思考全文 + 换行」，再接正文，
+// 且没有结束标记（2026-12-01 连跑 5 次抓包实测）。吞掉开头这一份，正文原样透传。
+const REASONING_TAG = '<!--dify-deepseek-reasoning-->';
+
+function makeReasoningFilter() {
+  let state = 'start'; // start | swallow | pass
+  let probe = '';
+  return function push(chunk) {
+    if (state === 'pass') return chunk;
+    probe += chunk;
+    if (state === 'start') {
+      const s = probe.replace(/^\s+/, '');
+      if (!s) return '';
+      if (REASONING_TAG.startsWith(s)) return ''; // 标记还没收全
+      if (!s.startsWith(REASONING_TAG)) {
+        state = 'pass';
+        const out = probe;
+        probe = '';
+        return out;
+      }
+      state = 'swallow';
+      probe = s.slice(REASONING_TAG.length);
+    }
+    const nl = /\r?\n/.exec(probe);
+    if (!nl) return '';
+    state = 'pass';
+    const out = probe.slice(nl.index + nl[0].length);
+    probe = '';
+    return out;
+  };
+}
+
 function json(status, payload) {
   return new Response(JSON.stringify(payload), {
     status,
@@ -136,6 +168,7 @@ export async function onRequestPost(context) {
   const encoder = new TextEncoder();
   const decoder = new TextDecoder('utf-8');
   const think = makeThinkFilter();
+  const reason = makeReasoningFilter();
 
   const stream = new ReadableStream({
     async start(ctrl) {
@@ -184,7 +217,7 @@ export async function onRequestPost(context) {
             }
             const piece = typeof evt.answer === 'string' ? evt.answer : '';
             if (!piece) continue;
-            const visible = think(piece);
+            const visible = reason(think(piece));
             if (visible) {
               full += visible;
               send({ delta: visible });
