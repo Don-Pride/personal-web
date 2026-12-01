@@ -1,0 +1,15 @@
+[project]
+name = "py-service"
+version = "0.1.0"
+description = "数字分身的 Python 后端（与 Node 版同一套接口契约）"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.115",
+    "openai>=3.60.0",
+    "python-dotenv>=1.2.4",
+    "uvicorn[standard]>=0.30",
+]
+
+[[tool.uv.index]]
+url = "https://mirrors.aliyun.com/pypi/simple/"
+default = true

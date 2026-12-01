@@ -49,16 +49,14 @@
     bubble.textContent = text;
   }
 
-  function appendFallback() {
+  // 请求失败（服务挂了 / 接口报错）时的提示。
+  // 注意：这不是「答不上来」——内容层面的兜底由人设自己说，
+  // 这里只说基础设施出问题，免得把故障伪装成「超出知识范围」。
+  function appendServiceError(status) {
     const bubble = createMsgEl('bot');
     bubble.classList.add('msg__bubble--fallback');
-    bubble.appendChild(document.createTextNode('这个问题超出我的知识范围。为避免误导，建议直接邮件联系我 '));
-    const link = document.createElement('a');
-    link.className = 'msg__link';
-    link.href = 'mailto:wx1393492137@163.com';
-    link.textContent = 'wx1393492137@163.com';
-    bubble.appendChild(link);
-    bubble.appendChild(document.createTextNode('。'));
+    bubble.textContent =
+      '服务暂时不可用，请稍后再试。' + (status ? '（HTTP ' + status + '）' : '');
   }
 
   // 读 SSE：按空行切开每个事件，每条形如 data: {"delta": "..."}
@@ -116,7 +114,7 @@
       return botBubble;
     };
 
-    // 没有流式接口的后端（如 Node 版）走这里：一次性拿整段
+    // 后端没有流式接口（404，如老的 Node 版）才走这里：一次性拿整段
     async function fallbackChat() {
       const res = await fetch('/api/chat', {
         method: 'POST',
@@ -126,11 +124,15 @@
       const data = await res.json().catch(() => ({}));
       if (loadingBubble.isConnected) loadingBubble.parentElement.remove();
       if (!res.ok) {
-        console.warn('[chat] 请求失败：', (data && data.error) || res.status);
-        appendFallback();
+        console.warn('[chat] /api/chat 失败：', (data && data.error) || res.status);
+        appendServiceError(res.status);
         return;
       }
       const reply = (data && data.reply) || '';
+      if (!reply) {
+        appendServiceError();
+        return;
+      }
       history.push({ role: 'assistant', content: reply });
       appendBotText(reply);
     }
@@ -142,11 +144,20 @@
         body: JSON.stringify({ messages: history }),
       });
 
+      // 404 = 这个后端根本没有流式接口（如 Node 版），退回一次性接口
+      if (res.status === 404) {
+        await fallbackChat();
+        return;
+      }
+
       const isSse =
         res.ok && res.body && (res.headers.get('content-type') || '').includes('text/event-stream');
 
+      // 其余非 SSE 响应都是故障：503 索引未就绪、502 检索失败、500 内部错误
       if (!isSse) {
-        await fallbackChat();
+        console.warn('[chat] 流式接口异常：', res.status);
+        if (loadingBubble.isConnected) loadingBubble.parentElement.remove();
+        appendServiceError(res.status);
         return;
       }
 
@@ -173,7 +184,7 @@
       // 已经吐出一部分就保留，别把用户看到的内容抹掉
       if (!botBubble) {
         if (loadingBubble.isConnected) loadingBubble.parentElement.remove();
-        appendFallback();
+        appendServiceError(); // 连不上服务（没启动 / 网络断），没有状态码
       }
     } finally {
       setLoading(false);
