@@ -9,6 +9,28 @@
   // 对话历史（不含 system，system 由后端注入）
   const history = [];
 
+  // Dify 会话 id：存在 sessionStorage —— 同一标签页刷新后继续同一段记忆，
+  // 新标签页/关掉重开就是全新对话；「开始新对话」会清掉它
+  const CONV_KEY = 'dify_conversation_id';
+  function loadConversationId() {
+    try {
+      return sessionStorage.getItem(CONV_KEY) || '';
+    } catch (_) {
+      return '';
+    }
+  }
+  function saveConversationId(id) {
+    if (!id) return;
+    try {
+      sessionStorage.setItem(CONV_KEY, id);
+    } catch (_) {}
+  }
+  function clearConversationId() {
+    try {
+      sessionStorage.removeItem(CONV_KEY);
+    } catch (_) {}
+  }
+
   function scrollToBottom() {
     messagesEl.scrollTop = messagesEl.scrollHeight;
   }
@@ -59,6 +81,14 @@
       '服务暂时不可用，请稍后再试。' + (status ? '（HTTP ' + status + '）' : '');
   }
 
+  // 看门狗：60 秒收不到任何新数据就中断，避免「回复中…」永久挂住
+  const IDLE_TIMEOUT = 60000;
+  function appendTimeout() {
+    const bubble = createMsgEl('bot');
+    bubble.classList.add('msg__bubble--fallback');
+    bubble.textContent = '服务响应超时，请稍后重试。';
+  }
+
   // 读 SSE：按空行切开每个事件，每条形如 data: {"delta": "..."}
   // 可选 data.final：服务端在收尾时若改写了整段（如邮箱护栏），用它覆盖已上屏的内容
   async function readSse(res, onDelta, onFinal) {
@@ -84,6 +114,7 @@
         if (payload === '[DONE]') return;
         const data = JSON.parse(payload);
         if (data.error) throw new Error(data.error);
+        if (data.conversation_id) saveConversationId(data.conversation_id);
         if (data.delta) onDelta(data.delta);
         if (typeof data.final === 'string' && onFinal) onFinal(data.final);
         if (data.usage) console.log('[chat] tokens', data.usage);
@@ -105,6 +136,15 @@
     setLoading(true);
     const loadingBubble = appendLoading();
 
+    // 超时看门狗：开始就计时，每收到一块数据重置一次
+    const ctrl = new AbortController();
+    let idleTimer = null;
+    const bumpTimeout = () => {
+      clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => ctrl.abort(), IDLE_TIMEOUT);
+    };
+    bumpTimeout();
+
     let botBubble = null;
     const beginBubble = () => {
       if (!botBubble) {
@@ -119,8 +159,10 @@
       const res = await fetch('/api/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ messages: history }),
+        body: JSON.stringify({ messages: history, conversationId: loadConversationId() }),
+        signal: ctrl.signal,
       });
+      bumpTimeout();
       const data = await res.json().catch(() => ({}));
       if (loadingBubble.isConnected) loadingBubble.parentElement.remove();
       if (!res.ok) {
@@ -128,6 +170,7 @@
         appendServiceError(res.status);
         return;
       }
+      if (data && data.conversation_id) saveConversationId(data.conversation_id);
       const reply = (data && data.reply) || '';
       if (!reply) {
         appendServiceError();
@@ -141,8 +184,10 @@
       const res = await fetch('/api/chat/stream', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ messages: history }),
+        body: JSON.stringify({ messages: history, conversationId: loadConversationId() }),
+        signal: ctrl.signal,
       });
+      bumpTimeout();
 
       // 404 = 这个后端根本没有流式接口（如 Node 版），退回一次性接口
       if (res.status === 404) {
@@ -165,12 +210,14 @@
       await readSse(
         res,
         (delta) => {
+          bumpTimeout();
           reply += delta;
           beginBubble().textContent = reply;
           scrollToBottom();
         },
         // final：服务端收尾改写了整段（邮箱护栏剥离），以它为准
         (finalText) => {
+          bumpTimeout();
           reply = finalText;
           beginBubble().textContent = reply;
           scrollToBottom();
@@ -184,9 +231,11 @@
       // 已经吐出一部分就保留，别把用户看到的内容抹掉
       if (!botBubble) {
         if (loadingBubble.isConnected) loadingBubble.parentElement.remove();
-        appendServiceError(); // 连不上服务（没启动 / 网络断），没有状态码
+        if (err && err.name === 'AbortError') appendTimeout();
+        else appendServiceError(); // 连不上服务（没启动 / 网络断），没有状态码
       }
     } finally {
+      clearTimeout(idleTimer);
       setLoading(false);
       inputEl.focus();
     }
@@ -196,6 +245,19 @@
     e.preventDefault();
     sendQuestion(inputEl.value);
   });
+
+  // 开始新对话：清掉会话 id 和本地历史，恢复开场白；回复中不允许点
+  const initialMessagesHtml = messagesEl.innerHTML;
+  const resetBtn = document.getElementById('chatReset');
+  if (resetBtn) {
+    resetBtn.addEventListener('click', () => {
+      if (sendBtn.disabled) return;
+      history.length = 0;
+      clearConversationId();
+      messagesEl.innerHTML = initialMessagesHtml;
+      inputEl.focus();
+    });
+  }
 
   // 兴趣条目：点击后向数字分身发送对应问题
   const chatSection = document.getElementById('chat');

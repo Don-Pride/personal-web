@@ -102,6 +102,11 @@ export async function onRequestPost(context) {
     return json(400, { error: '请求体不是合法的 JSON' });
   }
 
+  // 多轮记忆：前端把 Dify 返回的 conversation_id 带回来，这里原样续上；
+  // 没有就开新会话
+  const conversationId =
+    body && typeof body.conversationId === 'string' ? body.conversationId.slice(0, 64) : '';
+
   const messages = body && body.messages;
   if (!Array.isArray(messages) || messages.length === 0) {
     return json(400, { error: 'messages 不能为空' });
@@ -147,7 +152,7 @@ export async function onRequestPost(context) {
         inputs: {},
         query,
         response_mode: 'streaming',
-        conversation_id: '',
+        conversation_id: conversationId,
         user: 'web-visitor',
       }),
       signal: controller.signal,
@@ -189,6 +194,7 @@ export async function onRequestPost(context) {
       let buf = '';
       let full = '';
       let errored = false;
+      let sentConvId = '';
 
       try {
         for (;;) {
@@ -214,6 +220,12 @@ export async function onRequestPost(context) {
               errored = true;
               send({ error: evt.message || (evt.error && evt.error.message) || '上游返回错误' });
               break;
+            }
+            // 新会话时 Dify 在这里下发 conversation_id，补发给前端保存；
+            // 必须放在 answer 判空之前（首条消息事件可能只带 id）
+            if (evt.conversation_id && !sentConvId) {
+              sentConvId = evt.conversation_id;
+              send({ conversation_id: sentConvId });
             }
             const piece = typeof evt.answer === 'string' ? evt.answer : '';
             if (!piece) continue;

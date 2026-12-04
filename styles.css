@@ -704,6 +704,16 @@ button {
   transition: border-color 0.18s ease;
 }
 
+button.chat__hint-link {
+  border: 0;
+  border-bottom: 1px solid var(--line-mid);
+  background: none;
+  padding: 0;
+  font: inherit;
+  letter-spacing: inherit;
+  cursor: pointer;
+}
+
 .chat__hint-link:hover {
   border-bottom-color: var(--ink-strong);
 }

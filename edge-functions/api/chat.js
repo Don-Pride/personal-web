@@ -38,16 +38,13 @@ export async function onRequestPost(context) {
     return json(400, { error: '请求体不是合法的 JSON' });
   }
 
+  // 多轮记忆：前端把 Dify 返回的 conversation_id 带回来，这里原样续上
+  const conversationId =
+    body && typeof body.conversationId === 'string' ? body.conversationId.slice(0, 64) : '';
+
   const messages = body && body.messages;
   if (!Array.isArray(messages) || messages.length === 0) {
     return json(400, { error: 'messages 不能为空' });
-  }
-
-  const apiKey = env && env.DEEPSEEK_API_KEY;
-  if (!apiKey) {
-    return json(500, {
-      error: '服务端未配置 DEEPSEEK_API_KEY，请在 EdgeOne Pages 控制台的环境变量中设置后重新部署',
-    });
   }
 
   const cleaned = messages
@@ -86,7 +83,7 @@ export async function onRequestPost(context) {
     inputs: {}, 
     query: query,
     response_mode: "blocking", 
-    conversation_id: "", 
+    conversation_id: conversationId, 
     user: "web-visitor" 
   };
 
@@ -134,7 +131,10 @@ export async function onRequestPost(context) {
     console.warn('回答含未授权邮箱，已剥离');
   }
 
-  return json(200, { reply: guarded.text });
+  return json(200, {
+    reply: guarded.text,
+    conversation_id: difyData.conversation_id || '',
+  });
 
   } catch (err) {
     const message = err && err.name === 'AbortError' ? '请求超时' : (err && err.message) || '请求 Dify 失败';
