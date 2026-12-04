@@ -31,6 +31,31 @@
     } catch (_) {}
   }
 
+  // 聊天记录也留在 sessionStorage：同一标签页刷新后连同气泡一起恢复，
+  // 界面和分身的记忆保持一致；「开始新对话」连它一起清
+  const HISTORY_KEY = 'chat_history';
+  function loadStoredHistory() {
+    try {
+      const arr = JSON.parse(sessionStorage.getItem(HISTORY_KEY) || '[]');
+      if (!Array.isArray(arr)) return [];
+      return arr.filter(
+        (m) => m && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string'
+      );
+    } catch (_) {
+      return [];
+    }
+  }
+  function saveStoredHistory() {
+    try {
+      sessionStorage.setItem(HISTORY_KEY, JSON.stringify(history.slice(-40)));
+    } catch (_) {}
+  }
+  function clearStoredHistory() {
+    try {
+      sessionStorage.removeItem(HISTORY_KEY);
+    } catch (_) {}
+  }
+
   function scrollToBottom() {
     messagesEl.scrollTop = messagesEl.scrollHeight;
   }
@@ -132,6 +157,7 @@
     userBubble.textContent = question;
     inputEl.value = '';
     history.push({ role: 'user', content: question });
+    saveStoredHistory();
 
     setLoading(true);
     const loadingBubble = appendLoading();
@@ -177,6 +203,7 @@
         return;
       }
       history.push({ role: 'assistant', content: reply });
+      saveStoredHistory();
       appendBotText(reply);
     }
 
@@ -226,6 +253,7 @@
 
       if (!reply) throw new Error('流式返回为空');
       history.push({ role: 'assistant', content: reply });
+      saveStoredHistory();
     } catch (err) {
       console.warn('[chat] 失败：', err);
       // 已经吐出一部分就保留，别把用户看到的内容抹掉
@@ -254,8 +282,19 @@
       if (sendBtn.disabled) return;
       history.length = 0;
       clearConversationId();
+      clearStoredHistory();
       messagesEl.innerHTML = initialMessagesHtml;
       inputEl.focus();
+    });
+  }
+
+  // 同一标签页刷新后恢复：把存下的消息重新画成气泡，历史同步接上
+  const storedMessages = loadStoredHistory();
+  if (storedMessages.length) {
+    history.push(...storedMessages);
+    storedMessages.forEach((m) => {
+      const bubble = createMsgEl(m.role === 'user' ? 'user' : 'bot');
+      bubble.textContent = m.content;
     });
   }
 
