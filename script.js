@@ -5,6 +5,7 @@
   const formEl = document.getElementById('chatForm');
   const inputEl = document.getElementById('chatInput');
   const sendBtn = document.getElementById('chatSend');
+  const agentToggle = document.getElementById('chatAgentToggle');
 
   // 对话历史（不含 system，system 由后端注入）
   const history = [];
@@ -159,15 +160,21 @@
     history.push({ role: 'user', content: question });
     saveStoredHistory();
 
+    // Agent 模式：走一次性接口，模型先调工具再写答案，没有打字机效果
+    const useAgent = !!(agentToggle && agentToggle.checked);
+
     setLoading(true);
+    if (useAgent) sendBtn.textContent = '思考中…';
     const loadingBubble = appendLoading();
 
-    // 超时看门狗：开始就计时，每收到一块数据重置一次
+    // 超时看门狗：开始就计时，每收到一块数据重置一次；
+    // Agent 要排队调工具，给的时间比流式宽
     const ctrl = new AbortController();
+    const idleLimit = useAgent ? 120000 : IDLE_TIMEOUT;
     let idleTimer = null;
     const bumpTimeout = () => {
       clearTimeout(idleTimer);
-      idleTimer = setTimeout(() => ctrl.abort(), IDLE_TIMEOUT);
+      idleTimer = setTimeout(() => ctrl.abort(), idleLimit);
     };
     bumpTimeout();
 
@@ -208,6 +215,40 @@
     }
 
     try {
+      if (useAgent) {
+        const res = await fetch('/api/chat/agent', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ messages: history, conversationId: loadConversationId() }),
+          signal: ctrl.signal,
+        });
+        bumpTimeout();
+        const data = await res.json().catch(() => ({}));
+        if (loadingBubble.isConnected) loadingBubble.parentElement.remove();
+        if (!res.ok) {
+          console.warn('[chat] agent 接口失败：', (data && data.error) || res.status);
+          const bubble = createMsgEl('bot');
+          bubble.classList.add('msg__bubble--fallback');
+          if (res.status === 404) {
+            bubble.textContent = 'Agent 模式只在本地服务可用（线上未启用），取消勾选后可以继续用普通模式。';
+          } else {
+            bubble.textContent = (data && data.error) || '服务暂时不可用，请稍后再试。';
+          }
+          return;
+        }
+        if (data && data.conversation_id) saveConversationId(data.conversation_id);
+        console.log('[chat] agent 工具调用', data.tool_trace || []);
+        const reply = (data && data.reply) || '';
+        if (!reply) {
+          appendServiceError();
+          return;
+        }
+        history.push({ role: 'assistant', content: reply });
+        saveStoredHistory();
+        appendBotText(reply);
+        return;
+      }
+
       const res = await fetch('/api/chat/stream', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },

@@ -641,6 +641,36 @@ button {
   }
 }
 
+/* Agent 模式开关 */
+.chat__agent {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  color: var(--ink-soft);
+  cursor: pointer;
+  user-select: none;
+}
+
+.chat__agent-box {
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  accent-color: var(--ink-strong);
+  cursor: pointer;
+}
+
+.chat__agent-label {
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.chat__agent-desc {
+  color: var(--ink-faint);
+}
+
 /* 输入表单 */
 .chat__form {
   display: flex;
