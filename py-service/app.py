@@ -288,6 +288,8 @@ def agent_loop(messages):
     """
     convo = [{"role": "system", "content": SYSTEM_PROMPT + AGENT_SYSTEM_SUFFIX}, *messages]
     trace = []
+    usage_in = 0
+    usage_out = 0
     max_rounds = 3
 
     try:
@@ -300,9 +302,13 @@ def agent_loop(messages):
                 temperature=0.7,
                 max_tokens=800,
             )
+            if resp.usage:
+                usage_in += resp.usage.prompt_tokens
+                usage_out += resp.usage.completion_tokens
             msg = resp.choices[0].message
             if not msg.tool_calls:
                 yield ("stage", {"stage": "answering"})
+                yield ("usage", {"in": usage_in, "out": usage_out})
                 yield ("done", (msg.content or "", trace))
                 return
 
@@ -373,6 +379,10 @@ def agent_loop(messages):
         resp = client.chat.completions.create(
             model=MODEL, messages=convo, temperature=0.7, max_tokens=800
         )
+        if resp.usage:
+            usage_in += resp.usage.prompt_tokens
+            usage_out += resp.usage.completion_tokens
+        yield ("usage", {"in": usage_in, "out": usage_out})
         yield ("done", (resp.choices[0].message.content or "", trace))
     except Exception as e:
         yield ("error", f"{type(e).__name__}: {e}")
@@ -450,15 +460,17 @@ def chat_stream(body: ChatIn):
 @app.post("/api/chat/agent")
 def chat_agent(body: ChatIn):
     messages = agent_prepare(body)
-    reply, trace = "", []
+    reply, trace, usage = "", [], None
     for kind, val in agent_loop(messages):
         if kind == "done":
             reply, trace = val
+        elif kind == "usage":
+            usage = val
         elif kind == "error":
             raise HTTPException(status_code=502, detail=f"Agent 请求失败：{val}")
     if not reply:
         raise HTTPException(status_code=502, detail="Agent 请求失败：模型没有给出文字回答")
-    return {"reply": reply, "tool_trace": trace}
+    return {"reply": reply, "tool_trace": trace, "usage": usage}
 
 
 @app.post("/api/chat/agent/stream")
@@ -472,6 +484,8 @@ def chat_agent_stream(body: ChatIn):
             for kind, val in agent_loop(messages):
                 if kind == "stage":
                     yield sse(val)
+                elif kind == "usage":
+                    yield sse({"usage": val})
                 elif kind == "error":
                     yield sse({"error": val})
                     yield "data: [DONE]\n\n"
