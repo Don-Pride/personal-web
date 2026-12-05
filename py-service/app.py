@@ -10,6 +10,7 @@
 import hashlib
 import json
 import os
+import re
 import time
 import urllib.error
 import urllib.request
@@ -170,6 +171,20 @@ def clean_messages(body):
     if not cleaned:
         raise HTTPException(status_code=400, detail="没有可用的消息内容")
     return cleaned
+
+
+# 输出侧确定性护栏，与 local-rag/email-guard.mjs 同一口径：
+# 人设只允许公开邮箱出现在兜底话术里；普通回答粘上的邮箱整句剥掉。
+FALLBACK_MARK = "抱歉，关于这个问题我目前还没有学习到"
+EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+
+
+def strip_unsanctioned_email(reply):
+    if not reply or FALLBACK_MARK in reply or not EMAIL_RE.search(reply):
+        return reply, False
+    kept = [s for s in re.split(r"(?<=[。！？!?\n])", reply) if not EMAIL_RE.search(s)]
+    text = re.sub(r"\n{3,}", "\n\n", "".join(kept)).strip()
+    return (text or FALLBACK_MARK + "。"), True
 
 
 def prepare(body):
@@ -452,9 +467,12 @@ def chat(body: ChatIn):
     except Exception as e:
         raise HTTPException(status_code=502, detail=f"{type(e).__name__}: {e}")
 
+    reply, stripped = strip_unsanctioned_email(resp.choices[0].message.content or "")
+    if stripped:
+        print(f"⚠ 回答含未授权邮箱，已剥离：{reply[:60]!r}")
     usage = resp.usage
     return {
-        "reply": resp.choices[0].message.content,
+        "reply": reply,
         "usage": {"in": usage.prompt_tokens, "out": usage.completion_tokens} if usage else None,
     }
 
@@ -465,6 +483,8 @@ def chat_stream(body: ChatIn):
     messages = prepare(body)
 
     def gen():
+        content = ""
+        ok = True
         try:
             stream = client.chat.completions.create(
                 model=MODEL,
@@ -475,6 +495,7 @@ def chat_stream(body: ChatIn):
             )
             for chunk in stream:
                 if chunk.choices and chunk.choices[0].delta.content:
+                    content += chunk.choices[0].delta.content
                     yield sse({"delta": chunk.choices[0].delta.content})
                 if chunk.usage:
                     yield sse(
@@ -487,7 +508,14 @@ def chat_stream(body: ChatIn):
                     )
         except Exception as e:
             # 已经开始推流了，改不了状态码，只能把错误当成最后一条消息发出去
+            ok = False
             yield sse({"error": f"{type(e).__name__}: {e}"})
+        if ok:
+            guarded, stripped = strip_unsanctioned_email(content)
+            if stripped:
+                print(f"⚠ 回答含未授权邮箱，已剥离：{guarded[:60]!r}")
+                # 正文已流式上屏，用 final 覆盖成剥干净后的版本
+                yield sse({"final": guarded})
         yield "data: [DONE]\n\n"
 
     return StreamingResponse(gen(), media_type="text/event-stream")
@@ -506,6 +534,9 @@ def chat_agent(body: ChatIn):
             raise HTTPException(status_code=502, detail=f"Agent 请求失败：{val}")
     if not reply:
         raise HTTPException(status_code=502, detail="Agent 请求失败：模型没有给出文字回答")
+    reply, stripped = strip_unsanctioned_email(reply)
+    if stripped:
+        print(f"⚠ 回答含未授权邮箱，已剥离：{reply[:60]!r}")
     return {"reply": reply, "tool_trace": trace, "usage": usage}
 
 
@@ -536,7 +567,11 @@ def chat_agent_stream(body: ChatIn):
                         f"Agent 流式完成：{time.monotonic() - started:.1f}s，"
                         f"工具调用 {len(trace)} 次"
                     )
-                    # 正文已在上面逐段发出；这里只收尾
+                    guarded, stripped = strip_unsanctioned_email(reply)
+                    if stripped:
+                        print(f"⚠ 回答含未授权邮箱，已剥离：{guarded[:60]!r}")
+                        # 正文已逐段发出，用 final 覆盖成剥干净后的版本
+                        yield sse({"final": guarded})
                     yield "data: [DONE]\n\n"
                     return
         except Exception as e:
