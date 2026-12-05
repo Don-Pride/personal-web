@@ -12,6 +12,8 @@ node_modules/
 local-rag/
 # 本地后端（接 RAG）；仓库里的 server.js 是不带检索的线上版
 server.local.js
+# 会话落库的 SQLite 文件：聊天内容只在本地
+data/
 
 # ===== 系统 / 编辑器杂项 =====
 .DS_Store
