@@ -280,11 +280,62 @@ def agent_prepare(body):
     return clean_messages(body)
 
 
+def stream_once(convo, tools):
+    """流式调用一次模型：正文分片逐个产出 ("delta", text)，
+    最后产出 ("result", (content, tool_calls, usage_in, usage_out))。
+
+    tool_calls 也是分片到达，按 index 累积 id / name / arguments；
+    与 local-rag 的 deepSeekStream 同一套解析口径。
+    """
+    kwargs = {
+        "model": MODEL,
+        "messages": convo,
+        "temperature": 0.7,
+        "max_tokens": 800,
+        "stream": True,
+        "stream_options": {"include_usage": True},
+    }
+    if tools:
+        kwargs.update(tools=AGENT_TOOLS, tool_choice="auto")
+
+    content = ""
+    calls = {}
+    usage_in = 0
+    usage_out = 0
+    for chunk in client.chat.completions.create(**kwargs):
+        if chunk.usage:
+            usage_in += chunk.usage.prompt_tokens or 0
+            usage_out += chunk.usage.completion_tokens or 0
+        if not chunk.choices:
+            continue
+        delta = chunk.choices[0].delta
+        if delta is None:
+            continue
+        if delta.content:
+            content += delta.content
+            yield ("delta", delta.content)
+        for tc in getattr(delta, "tool_calls", None) or []:
+            idx = tc.index if tc.index is not None else 0
+            slot = calls.setdefault(
+                idx, {"id": "", "type": "function", "function": {"name": "", "arguments": ""}}
+            )
+            if tc.id:
+                slot["id"] = tc.id
+            if tc.function:
+                if tc.function.name:
+                    slot["function"]["name"] = tc.function.name
+                if tc.function.arguments:
+                    slot["function"]["arguments"] += tc.function.arguments
+
+    yield ("result", (content, [calls[i] for i in sorted(calls)], usage_in, usage_out))
+
+
 def agent_loop(messages):
     """工具调用闭环，逐步产出事件；最后产出 ("done", (reply, trace))。
 
     模型要工具 → 本地执行 → 结果作 role:"tool" 回填 → 再问模型；最多 3 轮，
     用完不带 tools 强制收口成文字。与 server.local.js 的 runAgent 一致。
+    正文按 token 增量产出 ("delta", text)，阻塞接口丢弃它即可。
     """
     convo = [{"role": "system", "content": SYSTEM_PROMPT + AGENT_SYSTEM_SUFFIX}, *messages]
     trace = []
@@ -294,43 +345,26 @@ def agent_loop(messages):
 
     try:
         for _ in range(max_rounds):
-            resp = client.chat.completions.create(
-                model=MODEL,
-                messages=convo,
-                tools=AGENT_TOOLS,
-                tool_choice="auto",
-                temperature=0.7,
-                max_tokens=800,
-            )
-            if resp.usage:
-                usage_in += resp.usage.prompt_tokens
-                usage_out += resp.usage.completion_tokens
-            msg = resp.choices[0].message
-            if not msg.tool_calls:
-                yield ("stage", {"stage": "answering"})
+            content = ""
+            tool_calls = []
+            for kind, val in stream_once(convo, AGENT_TOOLS):
+                if kind == "delta":
+                    yield ("delta", val)
+                else:
+                    content, tool_calls, din, dout = val
+                    usage_in += din
+                    usage_out += dout
+            if not tool_calls:
                 yield ("usage", {"in": usage_in, "out": usage_out})
-                yield ("done", (msg.content or "", trace))
+                yield ("done", (content, trace))
                 return
 
-            convo.append(
-                {
-                    "role": "assistant",
-                    "content": msg.content,
-                    "tool_calls": [
-                        {
-                            "id": tc.id,
-                            "type": "function",
-                            "function": {"name": tc.function.name, "arguments": tc.function.arguments},
-                        }
-                        for tc in msg.tool_calls
-                    ],
-                }
-            )
+            convo.append({"role": "assistant", "content": content or None, "tool_calls": tool_calls})
 
-            for tc in msg.tool_calls:
-                name = tc.function.name
+            for tc in tool_calls:
+                name = tc["function"]["name"]
                 try:
-                    args = json.loads(tc.function.arguments or "{}")
+                    args = json.loads(tc["function"]["arguments"] or "{}")
                 except json.JSONDecodeError:
                     args = {}
                 if not isinstance(args, dict):
@@ -372,18 +406,20 @@ def agent_loop(messages):
                 )
                 trace.append({"name": name, "args": args})
                 print(f"工具调用：{name} {json.dumps(args, ensure_ascii=False)} → {len(result)} 字")
-                convo.append({"role": "tool", "tool_call_id": tc.id, "content": result})
+                convo.append({"role": "tool", "tool_call_id": tc["id"], "content": result})
 
-        # 轮次用完还没出答案：不带 tools 再问一次，强制收口成文字
+        # 轮次用完还没出答案：不带 tools 再问一次，强制收口成文字（同样流式）
         yield ("stage", {"stage": "answering"})
-        resp = client.chat.completions.create(
-            model=MODEL, messages=convo, temperature=0.7, max_tokens=800
-        )
-        if resp.usage:
-            usage_in += resp.usage.prompt_tokens
-            usage_out += resp.usage.completion_tokens
+        final_text = ""
+        for kind, val in stream_once(convo, None):
+            if kind == "delta":
+                yield ("delta", val)
+            else:
+                final_text, _, din, dout = val
+                usage_in += din
+                usage_out += dout
         yield ("usage", {"in": usage_in, "out": usage_out})
-        yield ("done", (resp.choices[0].message.content or "", trace))
+        yield ("done", (final_text, trace))
     except Exception as e:
         yield ("error", f"{type(e).__name__}: {e}")
 
@@ -484,6 +520,8 @@ def chat_agent_stream(body: ChatIn):
             for kind, val in agent_loop(messages):
                 if kind == "stage":
                     yield sse(val)
+                elif kind == "delta":
+                    yield sse({"delta": val})
                 elif kind == "usage":
                     yield sse({"usage": val})
                 elif kind == "error":
@@ -498,8 +536,7 @@ def chat_agent_stream(body: ChatIn):
                         f"Agent 流式完成：{time.monotonic() - started:.1f}s，"
                         f"工具调用 {len(trace)} 次"
                     )
-                    # 与 Node 版一致：最终答案一次性送达，工具阶段才是本版重点
-                    yield sse({"delta": reply})
+                    # 正文已在上面逐段发出；这里只收尾
                     yield "data: [DONE]\n\n"
                     return
         except Exception as e:
