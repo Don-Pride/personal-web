@@ -92,29 +92,15 @@ function json(status, payload) {
   });
 }
 
-// 无存储版防护（KV 审核通过前）：来源校验、体积上限、提问长度上限、回答截断。
+// 无存储版防护（KV 审核通过前）：体积上限、提问长度上限、回答截断。
 // 只能止血：挡不住换 IP 或直接 curl 的刷取，真正的频率限制要等 KV。
+// 曾加过 Origin 校验，但预览链接环境里浏览器带的 Origin 不可预期（实测全站 403 误伤），已移除。
 const MAX_BODY = 64 * 1024;
 const MAX_QUERY = 1000;
 const MAX_REPLY = 2500;
 
-function originAllowed(origin) {
-  try {
-    const host = new URL(origin).hostname;
-    return host === 'localhost' || host === '127.0.0.1' || host.endsWith('.edgeone.cool');
-  } catch (_) {
-    return false;
-  }
-}
-
 export async function onRequestPost(context) {
   const { request, env } = context;
-
-  // 只拦「带了且不对」的 Origin：浏览器跨站调用会被挡，Safari 等不发 Origin 的场景不受影响
-  const origin = request.headers.get('origin') || '';
-  if (origin && !originAllowed(origin)) {
-    return json(403, { error: '来源不受信任' });
-  }
 
   const raw = await request.text().catch(() => '');
   if (!raw) {
