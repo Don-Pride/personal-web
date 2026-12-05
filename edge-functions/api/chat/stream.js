@@ -92,12 +92,41 @@ function json(status, payload) {
   });
 }
 
+// 无存储版防护（KV 审核通过前）：来源校验、体积上限、提问长度上限、回答截断。
+// 只能止血：挡不住换 IP 或直接 curl 的刷取，真正的频率限制要等 KV。
+const MAX_BODY = 64 * 1024;
+const MAX_QUERY = 1000;
+const MAX_REPLY = 2500;
+
+function originAllowed(origin) {
+  try {
+    const host = new URL(origin).hostname;
+    return host === 'localhost' || host === '127.0.0.1' || host.endsWith('.edgeone.cool');
+  } catch (_) {
+    return false;
+  }
+}
+
 export async function onRequestPost(context) {
   const { request, env } = context;
 
+  // 只拦「带了且不对」的 Origin：浏览器跨站调用会被挡，Safari 等不发 Origin 的场景不受影响
+  const origin = request.headers.get('origin') || '';
+  if (origin && !originAllowed(origin)) {
+    return json(403, { error: '来源不受信任' });
+  }
+
+  const raw = await request.text().catch(() => '');
+  if (!raw) {
+    return json(400, { error: '请求体为空' });
+  }
+  if (new TextEncoder().encode(raw).length > MAX_BODY) {
+    return json(413, { error: '请求体过大，请精简对话内容' });
+  }
+
   let body;
   try {
-    body = await request.json();
+    body = JSON.parse(raw);
   } catch (_) {
     return json(400, { error: '请求体不是合法的 JSON' });
   }
@@ -129,6 +158,10 @@ export async function onRequestPost(context) {
   if (query.includes('\uFFFD')) {
     console.warn('编码异常请求已拒绝，query 长度 ' + query.length);
     return json(400, { error: '问题文本编码异常，请确认客户端以 UTF-8 发送 JSON（浏览器访问最稳妥）' });
+  }
+
+  if (query.length > MAX_QUERY) {
+    return json(400, { error: `消息太长了（最多 ${MAX_QUERY} 字），请精简后再发。` });
   }
 
   const difyBaseUrl = (env && env.DIFY_API_URL) || 'https://api.dify.ai/v1';
@@ -194,6 +227,7 @@ export async function onRequestPost(context) {
       let buf = '';
       let full = '';
       let errored = false;
+      let truncated = false;
       let sentConvId = '';
 
       try {
@@ -231,11 +265,23 @@ export async function onRequestPost(context) {
             if (!piece) continue;
             const visible = reason(think(piece));
             if (visible) {
-              full += visible;
-              send({ delta: visible });
+              const room = MAX_REPLY - full.length;
+              const take = room > 0 ? visible.slice(0, room) : '';
+              if (take) {
+                full += take;
+                send({ delta: take });
+              }
+              if (take.length < visible.length) {
+                truncated = true;
+                // 达到上限就断开上游，让 Dify 停止继续生成，省额度
+                try {
+                  await reader.cancel();
+                } catch (_) {}
+                break;
+              }
             }
           }
-          if (errored) break;
+          if (errored || truncated) break;
         }
       } catch (err) {
         send({ error: (err && err.message) || '读取上游流失败' });
@@ -245,6 +291,9 @@ export async function onRequestPost(context) {
       }
 
       if (!errored) {
+        if (truncated) {
+          send({ delta: '\n\n（回答太长，后面的内容已省略；需要完整展开的话可以让我分点讲。）' });
+        }
         const guarded = stripUnsanctionedEmail(full);
         if (guarded.stripped) {
           console.warn('回答含未授权邮箱，已剥离');

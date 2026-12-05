@@ -225,11 +225,19 @@
       const isSse =
         res.ok && res.body && (res.headers.get('content-type') || '').includes('text/event-stream');
 
-      // 其余非 SSE 响应都是故障：503 索引未就绪、502 检索失败、500 内部错误
+      // 其余非 SSE 响应都是故障：503 索引未就绪、502 检索失败、500 内部错误；
+      // 服务端给了明确错误文案（如「消息太长」）就直接展示
       if (!isSse) {
         console.warn('[chat] 流式接口异常：', res.status);
         if (loadingBubble.isConnected) loadingBubble.parentElement.remove();
-        appendServiceError(res.status);
+        const data = await res.json().catch(() => ({}));
+        if (data && data.error) {
+          const bubble = createMsgEl('bot');
+          bubble.classList.add('msg__bubble--fallback');
+          bubble.textContent = data.error;
+        } else {
+          appendServiceError(res.status);
+        }
         return;
       }
 
