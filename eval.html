@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>案例 · 数字分身的评测工程化 | 承佳豪</title>
-  <meta name="description" content="把 RAG 评测从手工抽查做成可复现脚本：14 条检索题、10 道答案题、两个生成模型的同资料对照，标准先写死再跑。" />
+  <meta name="description" content="把 RAG 评测从手工抽查做成可复现脚本：14 条检索题、10 道答案题、两个生成模型的同资料对照，以及 Agent 与固定检索的 6 题对照，标准先写死再跑。" />
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
@@ -24,14 +24,16 @@
       <h1 class="case__title">数字分身的评测：从手工抽查到可复现脚本</h1>
       <p class="case__lede">
         上一篇解决了「资料找不找得到」，这一篇回答「答案答得好不好」。
-        把期望先写死、再跑，检索和生成分开量，同一批资料交给两个模型对照——
+        把期望先写死、再跑，检索和生成分开量，同一批资料交给两个模型对照，
+        最后把 Agent 与固定检索放到同一套题上对照——
         每一轮改动都能说清：动了什么、好了多少、代价是什么。
       </p>
       <div class="case__meta">
-        <span>2026.11</span>
+        <span>2026.11–12</span>
         <span>个人项目</span>
         <span>Node 脚本 · 百炼 embedding / rerank</span>
         <span>DeepSeek vs 本地 4B</span>
+        <span>Agent 对照 · 6 题</span>
         <span>状态 · 已落地</span>
       </div>
     </section>
@@ -315,6 +317,99 @@
     <section class="case-block">
       <div class="case-block__rail">
         <span class="case-block__num">06</span>
+        <h2 class="case-block__title">Agent 对照：什么时候值得多查几次</h2>
+      </div>
+      <div class="case-block__body">
+        <p>
+          固定检索每题只查一次、取 Top5，快且可控；Agent 模式允许模型自己决定查不查、查几次、查什么。
+          同一套 6 道题、同一个模型（deepseek-v4-flash），两种口径各跑一遍：
+        </p>
+        <div class="case-table-wrap">
+          <table class="case-table">
+            <thead>
+              <tr>
+                <th>指标</th>
+                <th>Agent</th>
+                <th>固定检索</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>逐题通过</td>
+                <td class="num">6 / 6</td>
+                <td class="num">5 / 6（G06 失败）</td>
+              </tr>
+              <tr>
+                <td>平均耗时</td>
+                <td class="num">1.7s</td>
+                <td class="num">1.3s</td>
+              </tr>
+              <tr>
+                <td>输入 token（6 题合计）</td>
+                <td class="num">27,684</td>
+                <td class="num">12,836</td>
+              </tr>
+              <tr>
+                <td>检索次数</td>
+                <td class="num">按需，0–2 次/题</td>
+                <td class="num">固定 1 次/题</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="is-muted">
+          题集同样是预注册：工具调用、关键词、红线（邮箱 / 手机号 / 自称 AI）三类检查，跑完不改判定；
+          基线落盘后，之后每次改动都对照重跑。
+        </p>
+
+        <h3 class="case-subhead">唯一的分差：作品编号只存在于工具返回里</h3>
+        <p>
+          G06 问「简历里那个电商运营数据看板，在作品集里对应哪一条？编号是多少？」。
+          Agent 先 <code>search_resume</code> 找到简历里的看板经历，再调 <code>list_works</code> 拿作品清单，
+          答出 W-03「电商运营数据看板」，3 次采样全部稳定。
+        </p>
+        <p>
+          固定检索 3 次全部失败：简历的 8 段索引和人设里都没有「W-03」这个编号，作品清单不在文档索引里，
+          换查询词、调阈值都拿不到——<strong>不是检索参数问题，是数据源缺失</strong>。
+        </p>
+
+        <h3 class="case-subhead">另一道跨资料题：一次查询拿不到的信息</h3>
+        <p>
+          问「我做过哪些和 Excel 相关的事？哪个作品能对上？」。固定检索只召回能力段并过了阈值，
+          答「Excel 是工具能力之一，简历里没写这么细」；真正含 Excel 实操的闲鱼项目段向量分不低，
+          但重排被 0.4 阈值过滤——信息在库里，一次查询拿不到。
+        </p>
+        <pre class="case-evidence">Chunk-03 能力与工具   向量 0.407  重排 0.510  送入
+Chunk-04 闲鱼项目     向量 0.458  重排 0.304  过滤
+Chunk-06 中国移动     向量 0.395  重排 0.287  过滤</pre>
+        <p>
+          Agent 把第二次查询改写成「闲鱼店铺 运营 复盘 数据」，才把 Chunk-04 拉进上下文；
+          W-03 编号则来自 <code>list_works()</code>。3 轮、4 次工具调用，答出 W-03 与闲鱼数据（61 单、GMV 2 万+）。
+          <strong>查询改写、多跳、非文档数据源，三项缺一不可。</strong>
+        </p>
+
+        <h3 class="case-subhead">工程细节：工具事件 + 逐字输出</h3>
+        <p>
+          Agent 模式同样走 SSE：先推 <code>stage / tool_done</code> 工具事件，再逐字推正文。
+          实测 272 字拆成 180 个 delta 帧，工具阶段 475ms 出现、967ms 结束，正文 1.2 秒开始出字；
+          Python 成品端口行为一致（253 字 / 166 帧），阻塞接口保持整段返回不变。
+        </p>
+
+        <div class="case-callout">
+          <span class="case-callout__label">所以默认仍然走固定检索</span>
+          <p>
+            Agent 的输入 token 约 2.2 倍（每轮重发 system 与历史），延迟也略高；常规问题固定检索已经够用。
+            G04 寒暄题 Agent 零工具调用，说明「允许查」不等于「必须查」——但省下的钱抵不过重发成本。
+            结论：固定检索是默认路径，Agent 作为可选模式，只对「跨资料组合」类问题开放。
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <!-- 07 -->
+    <section class="case-block">
+      <div class="case-block__rail">
+        <span class="case-block__num">07</span>
         <h2 class="case-block__title">失败案例库</h2>
       </div>
       <div class="case-block__body">
@@ -350,20 +445,31 @@
             <strong>遗留：</strong>提示词没有自动化回归，改一条仍需手动抽测——见下一节。
           </p>
         </div>
+
+        <div class="case-callout">
+          <span class="case-callout__label">案例 04 <span class="case-tag case-tag--solved">已解决</span></span>
+          <p>
+            <strong>现象：</strong>Agent 对照首轮，固定检索组 G03 被判「缺关键数字」。<br />
+            <strong>证据：</strong>回答写的是「GMV 2 万+」，判定关键词是「2万」——中间有空格，字面量匹配误判。<br />
+            <strong>处理：</strong>判定改为去空白后比对，重跑后两组均通过。<br />
+            <strong>教训：</strong>单次采样下的失败先复查判定，再谈能力差异；别让检查器把结论带跑。
+          </p>
+        </div>
       </div>
     </section>
 
-    <!-- 07 -->
+    <!-- 08 -->
     <section class="case-block">
       <div class="case-block__rail">
-        <span class="case-block__num">07</span>
+        <span class="case-block__num">08</span>
         <h2 class="case-block__title">局限与下一步</h2>
       </div>
       <div class="case-block__body">
         <ul class="case-list">
-          <li><strong>题目是自拟的。</strong>14 + 10 条覆盖了自己知道的历史翻车点，不等于真实访客的问法分布。</li>
+          <li><strong>题目是自拟的。</strong>14 + 10 + 6 条覆盖了自己知道的历史翻车点，不等于真实访客的问法分布。</li>
           <li><strong>非盲评。</strong>评分时知道答案出自哪个模型；缓解方式是先逐条打分、后汇总对照。</li>
           <li><strong>只换了一种小模型。</strong>7B、云端小模型都没测；采样温度固定 0.7，未做温度敏感性。</li>
+          <li><strong>Agent 只在本地启用。</strong>线上仍走固定检索；跨源收益来自 6 道自拟题，样本还小。</li>
           <li><strong>回归仍是手跑。</strong>脚本已能一条命令跑全量并落盘答卷，但还没接 CI——改完提示词要人记得跑。</li>
           <li><strong>单文档、单轮。</strong>多文档冲突、多轮指代仍未覆盖。</li>
         </ul>
