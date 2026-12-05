@@ -3,11 +3,14 @@
 接口契约与 Node 版一致：
     POST /api/chat         {"messages": [...]} -> {"reply", "usage"}
     POST /api/chat/stream  同样的请求体 -> text/event-stream
+    POST /api/chat/agent          -> {"reply", "tool_trace"}
+    POST /api/chat/agent/stream   -> text/event-stream（stage 事件 + delta）
 """
 
 import hashlib
 import json
 import os
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -155,8 +158,8 @@ def build_system(chunks):
     )
 
 
-def prepare(body):
-    """清洗消息 + 用最后一条用户消息检索。检索失败时这里就抛错，还没开始推流。"""
+def clean_messages(body):
+    """只留 role/content，防止前端塞多余字段。"""
     cleaned = [
         {"role": m["role"], "content": m["content"][:4000]}
         for m in body.messages
@@ -166,6 +169,12 @@ def prepare(body):
     ]
     if not cleaned:
         raise HTTPException(status_code=400, detail="没有可用的消息内容")
+    return cleaned
+
+
+def prepare(body):
+    """清洗消息 + 用最后一条用户消息检索。检索失败时这里就抛错，还没开始推流。"""
+    cleaned = clean_messages(body)
 
     if rag_index is None:
         raise HTTPException(status_code=503, detail=rag_error or "本地索引未就绪")
@@ -181,6 +190,192 @@ def prepare(body):
         print(f"检索「{last_user['content'][:30]}」→ {ids or '（0 段过阈值，无资料送入）'}")
 
     return [{"role": "system", "content": build_system(chunks)}, *cleaned]
+
+
+# ---------- Agent（函数调用）：与 server.local.js 的 runAgent 同一套闭环 ----------
+AGENT_SYSTEM_SUFFIX = (
+    "\n\n---\n你可以调用工具获取资料：涉及具体经历、项目细节、技能或数据时，用 search_resume 检索；"
+    "问到有哪些作品或项目时，用 list_works。可以调用多次。工具返回的资料优先于你的记忆；"
+    "资料里没有答案时，按人设的兜底规则回答，不要编造。"
+)
+
+AGENT_TOOLS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "search_resume",
+            "description": (
+                "在承佳豪的简历资料里做语义检索，返回最相关的几段原文。"
+                "问到具体经历、项目细节、技能、数据时使用；可以用不同关键词多次检索。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {
+                        "type": "string",
+                        "description": "检索关键词或短句，中文，例如「电商运营 转化率」",
+                    },
+                },
+                "required": ["query"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "list_works",
+            "description": (
+                "列出个人主页上的全部作品条目（编号、类别、标题、简介、用到的工具）。"
+                "问到「有哪些作品或项目」时使用。"
+            ),
+            "parameters": {"type": "object", "properties": {}},
+        },
+    },
+]
+
+# 作品清单的副本：index.html 里改了作品，这里要一起改（工具没办法读 DOM）
+WORKS = [
+    {
+        "id": "W-01",
+        "cat": "电商视觉",
+        "title": "商品详情页视觉设计",
+        "desc": "用 PS 与 Illustrator 完成主图与详情页排版，梳理卖点层级，让信息更清楚、转化更顺。",
+        "tools": ["Photoshop", "Illustrator"],
+    },
+    {
+        "id": "W-02",
+        "cat": "AI 应用",
+        "title": "个人主页 · 数字分身",
+        "desc": (
+            "零依赖 Node 服务搭起的数字分身：自建 RAG 检索流水线并调优分段与阈值，"
+            "支持流式对话、多轮记忆与函数调用 Agent。"
+        ),
+        "tools": ["Node.js", "RAG", "Function Calling", "Dify"],
+    },
+    {
+        "id": "W-03",
+        "cat": "数据运营",
+        "title": "电商运营数据看板",
+        "desc": "用 Excel 整理销售与流量数据，沉淀成可复用的分析模板，辅助日常运营决策。",
+        "tools": ["Excel", "数据分析"],
+    },
+    {
+        "id": "W-04",
+        "cat": "摄影",
+        "title": "城市光影 · 摄影辑",
+        "desc": "记录城市与人的瞬间，练习构图与光线表达，持续更新中。",
+        "tools": ["摄影", "后期"],
+    },
+]
+
+
+def agent_prepare(body):
+    if not os.getenv("DEEPSEEK_API_KEY"):
+        raise HTTPException(
+            status_code=400,
+            detail="Agent 模式目前只支持 DeepSeek；当前服务未配置 DEEPSEEK_API_KEY",
+        )
+    if rag_index is None:
+        raise HTTPException(status_code=503, detail=rag_error or "本地索引未就绪")
+    return clean_messages(body)
+
+
+def agent_loop(messages):
+    """工具调用闭环，逐步产出事件；最后产出 ("done", (reply, trace))。
+
+    模型要工具 → 本地执行 → 结果作 role:"tool" 回填 → 再问模型；最多 3 轮，
+    用完不带 tools 强制收口成文字。与 server.local.js 的 runAgent 一致。
+    """
+    convo = [{"role": "system", "content": SYSTEM_PROMPT + AGENT_SYSTEM_SUFFIX}, *messages]
+    trace = []
+    max_rounds = 3
+
+    try:
+        for _ in range(max_rounds):
+            resp = client.chat.completions.create(
+                model=MODEL,
+                messages=convo,
+                tools=AGENT_TOOLS,
+                tool_choice="auto",
+                temperature=0.7,
+                max_tokens=800,
+            )
+            msg = resp.choices[0].message
+            if not msg.tool_calls:
+                yield ("stage", {"stage": "answering"})
+                yield ("done", (msg.content or "", trace))
+                return
+
+            convo.append(
+                {
+                    "role": "assistant",
+                    "content": msg.content,
+                    "tool_calls": [
+                        {
+                            "id": tc.id,
+                            "type": "function",
+                            "function": {"name": tc.function.name, "arguments": tc.function.arguments},
+                        }
+                        for tc in msg.tool_calls
+                    ],
+                }
+            )
+
+            for tc in msg.tool_calls:
+                name = tc.function.name
+                try:
+                    args = json.loads(tc.function.arguments or "{}")
+                except json.JSONDecodeError:
+                    args = {}
+                if not isinstance(args, dict):
+                    args = {}
+
+                yield ("stage", {"stage": "tool", "name": name, "args": args})
+                started = time.monotonic()
+                try:
+                    if name == "search_resume":
+                        query = args.get("query")
+                        query = query.strip()[:200] if isinstance(query, str) else ""
+                        if not query:
+                            result = "参数错误：query 不能为空"
+                        else:
+                            chunks = retrieve(query)
+                            result = (
+                                "\n\n".join(
+                                    f"【资料 {i + 1}｜{c['title']}】\n{c['text']}"
+                                    for i, c in enumerate(chunks)
+                                )
+                                if chunks
+                                else "（没有检索到超过阈值的资料，可以换个关键词再试，或按人设兜底规则回答）"
+                            )
+                    elif name == "list_works":
+                        result = json.dumps(WORKS, ensure_ascii=False, indent=2)
+                    else:
+                        result = f"未知工具：{name}"
+                except Exception as e:
+                    result = f"工具执行失败：{e}"
+
+                yield (
+                    "stage",
+                    {
+                        "stage": "tool_done",
+                        "name": name,
+                        "ms": int((time.monotonic() - started) * 1000),
+                        "chars": len(result),
+                    },
+                )
+                trace.append({"name": name, "args": args})
+                print(f"工具调用：{name} {json.dumps(args, ensure_ascii=False)} → {len(result)} 字")
+                convo.append({"role": "tool", "tool_call_id": tc.id, "content": result})
+
+        # 轮次用完还没出答案：不带 tools 再问一次，强制收口成文字
+        yield ("stage", {"stage": "answering"})
+        resp = client.chat.completions.create(
+            model=MODEL, messages=convo, temperature=0.7, max_tokens=800
+        )
+        yield ("done", (resp.choices[0].message.content or "", trace))
+    except Exception as e:
+        yield ("error", f"{type(e).__name__}: {e}")
 
 
 def sse(obj):
@@ -248,6 +443,54 @@ def chat_stream(body: ChatIn):
             # 已经开始推流了，改不了状态码，只能把错误当成最后一条消息发出去
             yield sse({"error": f"{type(e).__name__}: {e}"})
         yield "data: [DONE]\n\n"
+
+    return StreamingResponse(gen(), media_type="text/event-stream")
+
+
+@app.post("/api/chat/agent")
+def chat_agent(body: ChatIn):
+    messages = agent_prepare(body)
+    reply, trace = "", []
+    for kind, val in agent_loop(messages):
+        if kind == "done":
+            reply, trace = val
+        elif kind == "error":
+            raise HTTPException(status_code=502, detail=f"Agent 请求失败：{val}")
+    if not reply:
+        raise HTTPException(status_code=502, detail="Agent 请求失败：模型没有给出文字回答")
+    return {"reply": reply, "tool_trace": trace}
+
+
+@app.post("/api/chat/agent/stream")
+def chat_agent_stream(body: ChatIn):
+    # 校验放在推流之前：失败还能返回正常的 4xx/5xx JSON
+    messages = agent_prepare(body)
+
+    def gen():
+        started = time.monotonic()
+        try:
+            for kind, val in agent_loop(messages):
+                if kind == "stage":
+                    yield sse(val)
+                elif kind == "error":
+                    yield sse({"error": val})
+                    yield "data: [DONE]\n\n"
+                    return
+                else:  # done
+                    reply, trace = val
+                    if not reply:
+                        raise RuntimeError("模型没有给出文字回答")
+                    print(
+                        f"Agent 流式完成：{time.monotonic() - started:.1f}s，"
+                        f"工具调用 {len(trace)} 次"
+                    )
+                    # 与 Node 版一致：最终答案一次性送达，工具阶段才是本版重点
+                    yield sse({"delta": reply})
+                    yield "data: [DONE]\n\n"
+                    return
+        except Exception as e:
+            yield sse({"error": f"{type(e).__name__}: {e}"})
+            yield "data: [DONE]\n\n"
 
     return StreamingResponse(gen(), media_type="text/event-stream")
 
