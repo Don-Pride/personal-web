@@ -122,6 +122,11 @@ def retrieve(query):
     cands.sort(key=lambda c: c["score"], reverse=True)
     # 与 Dify 一致：Top K 是候选池大小，只有向量前 Top-K 段进入重排
     cands = cands[:TOP_K]
+    # 与 Dify 实测一致：阈值先卡向量分，再卡重排分。只卡重排分会让本地比线上多召回
+    # （线上对重排 0.48 / 0.46 的结果仍返回空，因为对应向量分低于 0.4）
+    cands = [c for c in cands if c["score"] >= THRESHOLD]
+    if not cands:
+        return []
 
     rr = post_json(
         RERANK_URL,
@@ -134,7 +139,7 @@ def retrieve(query):
     out = [{**cands[r["index"]], "rerank": r["relevance_score"]} for r in rr["output"]["results"]]
     out.sort(key=lambda c: c["rerank"], reverse=True)
 
-    # 与 Dify 对齐：开了 rerank 就卡 rerank 分数，低于阈值的不送进模型
+    # 与 Dify 一致：重排后再卡一次重排分，低于阈值的不送进模型
     return [c for c in out if c["rerank"] >= THRESHOLD][:TOP_K]
 
 
