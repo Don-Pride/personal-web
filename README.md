@@ -1,49 +1,101 @@
-# 承佳豪个人主页 · 数字分身原型
+# 承佳豪个人主页 · 数字分身
 
-一个「简约高级 / 黑白 / 瑞士网格极简解构版式 / 移动端适配」的个人主页原型，包含头像、姓名与一句话介绍、个人信息展示区，以及接入 DeepSeek 的数字分身聊天区。
+一个「简约高级 / 黑白 / 瑞士网格极简解构版式 / 移动端适配」的个人主页，带一个接入大模型的数字分身后端。分身答的是简历和作品集里的真实内容：检索走本地索引 + 重排，对话支持普通问答与 Agent 工具调用两种模式。
 
-## 技术栈
-- 前端：纯 HTML + CSS + JavaScript（无框架、无构建工具）
-- 后端：`server.js`（Node.js 零依赖，仅用内置模块）
-- AI：DeepSeek Chat Completions（OpenAI 兼容）
+## 三套后端，各管一段
 
-## 运行步骤
+| 形态 | 入口 | 说明 |
+| --- | --- | --- |
+| 线上（EdgeOne Pages） | `edge-functions/api/chat.js`、`chat/stream.js` | 云函数代理到 Dify 云端知识库（向量检索 + qwen3-rerank）。**线上只有固定检索，没有 Agent** |
+| 本地基线（3000） | `server.js`，可选 `server.local.js` | 零依赖 Node 实现，做移植前的对照基线；`server.local.js`（含本地 RAG / Agent，被 gitignore）不进仓库 |
+| 本地成品（8001） | `py-service/app.py` | Python FastAPI 成品：本地检索（双阈值对齐 Dify）+ Agent 工具调用 + token 级流式 + 邮箱护栏 |
 
-1. 安装 Node.js（本机已确认 v24）。
+技术栈：纯 HTML/CSS/JS 前端（无框架、无构建）；Node 内置模块基线；Python 3.12 + FastAPI + openai SDK；检索用百炼 `text-embedding-v4`（1024 维）+ `qwen3-rerank`；生成用 DeepSeek。
 
-2. 配置 API Key：
-   ```powershell
-   Copy-Item .env.example .env
-   ```
-   然后用编辑器打开 `.env`，把 `DEEPSEEK_API_KEY=` 后面填上你的 DeepSeek Key。
+## 快速开始
 
-   > 也可用环境变量：`set DEEPSEEK_API_KEY=你的Key`
+### 1. 配置密钥
 
-3. 启动服务：
-   ```powershell
-   node server.js
-   ```
+```powershell
+Copy-Item .env.example .env
+```
 
-4. 打开浏览器访问：
-   ```
-   http://127.0.0.1:3000
-   ```
+填两项（`.env` 不进 Git，也不会暴露给浏览器）：
 
-## 说明
-- API Key 只保存在服务端（`.env` 或环境变量），不会暴露到浏览器。
-- 数字分身的人设（system prompt）唯一来源是 `.doc/system.md`：本地 `server.js` 启动时直接读取；线上由 Dify 平台配置，修改后需重新上传到 Dify 知识库。
-- 头像当前为「承」字占位，后续可替换为真人照片：修改 `index.html` 中 `.avatar` 区块即可。
-- DeepSeek 接口地址与模型名集中在 `server.js` 顶部常量，便于更换。
+- `DEEPSEEK_API_KEY`：对话生成
+- `DASHSCOPE_API_KEY`：本地流水线的 embedding / rerank（只有跑 local-rag 脚本和 8001 检索时才需要）
+
+### 2. 起本地成品（8001，推荐）
+
+```bat
+cd py-service
+start.bat          :: 默认 8001；start.bat 8002 可换端口
+stop.bat           :: 停服
+```
+
+首次运行需要 `uv sync` 装依赖。启动后访问 <http://127.0.0.1:8001>。
+
+### 3. 起 Node 基线（3000，可选）
+
+```powershell
+node server.js
+```
+
+访问 <http://127.0.0.1:3000>。
+
+## 接口（8001 与 Node 基线同契约）
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/health` | 健康检查：模型名、索引是否就绪、分段数 |
+| POST | `/api/chat` | 普通问答（固定检索），一次返回 |
+| POST | `/api/chat/stream` | 普通问答 SSE 流式 |
+| POST | `/api/chat/agent` | Agent 模式（工具循环），一次返回 |
+| POST | `/api/chat/agent/stream` | Agent 模式 SSE 流式：`stage`（工具开始/结束/回答中）→ `delta` → `usage` → `final` → `[DONE]` |
+
+Agent 工具有两个：`search_resume`（付费检索简历分段）和 `list_works`（免费返回静态作品列表）。最多 3 轮，强制收口后必须直接作答。所有回答出口都过邮箱护栏：非兜底回复里出现未授权邮箱会被整句剥离。
+
+## 检索与评测
+
+- `rag.html`：检索过程可视化（向量召回 → 重排 → 阈值），含与 Dify 的对照
+- `eval.html`：评测案例页（14 题检索、10 题答案红线、6 题 Agent 对照）
+- `local-rag/`：完整的离线流水线，按站号排列
+  - `00-env` → `01-chunk` → `02-index` → `03-recall` → `04-rerank` → `05-answer`：从切分到出答案
+  - `06-eval` / `08-answer-eval` / `09-regress` / `10-answer-regress`：评测与回归
+  - `11-regress-all`：检索 + 答案一起回归
+  - `14-agent-regress` / `15-agent-vs-fixed` / `16-hybrid-eval`：Agent 回归、Agent 与固定检索对照、混合检索实验
+  - `17-ci`：本地 CI 门禁，一条命令串起 11 和 14
+
+本地 CI 用法（会真实调模型，约 0.05–0.10 元）：
+
+```powershell
+npm run ci:dry   # 只查前置：密钥、资料、索引、三份基线、8001 健康
+npm run ci       # 加 --yes 实跑：检索回归 + 10 题答案回归 + 6 题 Agent 回归
+```
+
+退出码：`0` 全过；`1` 有退化；`2` 前置不满足或未确认。
 
 ## 文件结构
+
 ```
 personal/
-├── index.html      # 页面结构
-├── styles.css      # 瑞士网格黑白主题样式
-├── script.js       # 聊天交互
-├── server.js       # 本地：静态服务 + DeepSeek 代理
-├── edge-functions/api/chat.js  # 线上：EdgeOne Pages 云函数，转发到 Dify
-├── .doc/system.md  # 数字分身人设（唯一来源，本地与 Dify 共用）
-├── .env.example    # 配置示例
-└── README.md
+├── index.html / styles.css / script.js   # 主页与聊天交互
+├── rag.html / eval.html                  # 检索可视化、评测案例页
+├── server.js                             # 3000 基线：静态白名单 + DeepSeek 代理
+├── edge-functions/api/chat.js、chat/stream.js  # 线上：代理到 Dify
+├── py-service/                           # 8001 成品（FastAPI）
+│   ├── app.py                            # 检索 + 对话 + Agent + SSE + 邮箱护栏
+│   ├── start.bat / stop.bat
+│   └── pyproject.toml
+├── local-rag/                            # 离线索引、评测、回归、CI（本地专用）
+├── .doc/                                 # 人设（system.md）、简历、评测记录（不进 Git）
+├── .env.example
+└── package.json
 ```
+
+## 安全说明
+
+- API Key 只放 `.env`（被 gitignore），服务端读取，前端拿不到。
+- `.doc/`（含简历联系方式和答案基线）不进 Git，避免被静态站点直接下载。
+- 静态服务只走白名单文件，不挂载项目根目录；线上敏感资料只存在 Dify 知识库。
+- 人设唯一来源是 `.doc/system.md`：本地各服务启动时直接读取；线上由 Dify 平台配置，改完需重新上传知识库。

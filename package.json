@@ -5,7 +5,9 @@
   "main": "script.js",
   "scripts": {
     "test": "echo \"Error: no test specified\" && exit 1",
-    "start": "node server.js"
+    "start": "node server.js",
+    "ci": "node local-rag/17-ci.mjs",
+    "ci:dry": "node local-rag/17-ci.mjs --dry-run"
   },
   "repository": {
     "type": "git",
