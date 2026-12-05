@@ -296,15 +296,46 @@
     });
   }
 
-  // 同一标签页刷新后恢复：把存下的消息重新画成气泡，历史同步接上
-  const storedMessages = loadStoredHistory();
-  if (storedMessages.length) {
-    history.push(...storedMessages);
-    storedMessages.forEach((m) => {
+  // 恢复会话：优先问本地后端的 /api/history（SQLite 里是准的），
+  // 线上 EdgeOne 没有这个接口（404）或查询失败，就退回 sessionStorage 缓存
+  function renderConversation(list) {
+    messagesEl.innerHTML = initialMessagesHtml;
+    history.length = 0;
+    list.forEach((m) => {
+      history.push({ role: m.role, content: m.content });
       const bubble = createMsgEl(m.role === 'user' ? 'user' : 'bot');
       bubble.textContent = m.content;
     });
+    saveStoredHistory();
   }
+
+  async function restoreConversation() {
+    if (history.length) return; // 恢复回来之前用户已经发言，不覆盖
+
+    const convId = loadConversationId();
+    if (convId) {
+      try {
+        const res = await fetch('/api/history?conversationId=' + encodeURIComponent(convId));
+        if (res.ok) {
+          const data = await res.json().catch(() => ({}));
+          const list = (Array.isArray(data.messages) ? data.messages : []).filter(
+            (m) => m && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string'
+          );
+          if (list.length && !history.length) {
+            renderConversation(list);
+            return;
+          }
+        }
+      } catch (_) {
+        // 网络失败：走下面的本地缓存
+      }
+    }
+
+    const stored = loadStoredHistory();
+    if (stored.length && !history.length) renderConversation(stored);
+  }
+
+  restoreConversation();
 
   // 兴趣条目：点击后向数字分身发送对应问题
   const chatSection = document.getElementById('chat');
