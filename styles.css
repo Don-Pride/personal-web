@@ -1478,6 +1478,12 @@ button.chat__hint-link {
     gap: 14px;
   }
 
+  /* grid 子项默认 min-width:auto，宽表格/代码会撑破容器；清零后交给 overflow-x 滚动 */
+  .case-block > *,
+  .case-step > * {
+    min-width: 0;
+  }
+
   .case-block__title {
     margin-top: 6px;
   }
