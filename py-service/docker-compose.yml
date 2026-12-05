@@ -1,0 +1,32 @@
+# 8001 成品服务的容器版。在仓库根执行：
+#   docker compose -f py-service/docker-compose.yml up -d --build
+# 首次构建会拉 python:3.12-slim；本机 8001 被占用时先跑 py-service/stop.bat。
+#
+# 挂载的三样东西都不进镜像：
+#   .env                          密钥
+#   .doc/                         人设（system.md）+ 简历（resume-v2.md，建索引时校验 hash）
+#   local-rag/cache/embeddings.json  检索索引（改简历后重新跑 02-index 即可，不用重建镜像）
+services:
+  personal-py:
+    build:
+      context: ..
+      dockerfile: py-service/Dockerfile
+    image: personal-py:local
+    container_name: personal-py
+    ports:
+      - "8001:8001"
+    volumes:
+      - ../.env:/app/.env:ro
+      - ../.doc:/app/.doc:ro
+      - ../local-rag/cache/embeddings.json:/app/local-rag/cache/embeddings.json:ro
+    restart: unless-stopped
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8001/api/health', timeout=3).status == 200 else 1)"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s

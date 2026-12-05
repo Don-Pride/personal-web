@@ -35,6 +35,17 @@ stop.bat           :: 停服
 
 首次运行需要 `uv sync` 装依赖。启动后访问 <http://127.0.0.1:8001>。
 
+### 2.1 或用 Docker 起 8001
+
+```powershell
+# 先停掉本机 8001 上的 py-service，再在仓库根执行
+docker compose -f py-service/docker-compose.yml up -d --build
+docker compose -f py-service/docker-compose.yml logs -f   # 看启动日志
+docker compose -f py-service/docker-compose.yml down      # 停
+```
+
+镜像只含代码和静态页；`.env`、`.doc/`、`local-rag/cache/embeddings.json` 都是运行时只读挂载。改简历后重跑 `02-index` 重建索引即可生效，不需要重建镜像。
+
 ### 3. 起 Node 基线（3000，可选）
 
 ```powershell
@@ -85,7 +96,8 @@ personal/
 ├── edge-functions/api/chat.js、chat/stream.js  # 线上：代理到 Dify
 ├── py-service/                           # 8001 成品（FastAPI）
 │   ├── app.py                            # 检索 + 对话 + Agent + SSE + 邮箱护栏
-│   ├── start.bat / stop.bat
+│   ├── start.bat / stop.bat              # 裸机启动
+│   ├── Dockerfile / docker-compose.yml   # 容器版（挂载 .env / .doc / 索引）
 │   └── pyproject.toml
 ├── local-rag/                            # 离线索引、评测、回归、CI（本地专用）
 ├── .doc/                                 # 人设（system.md）、简历、评测记录（不进 Git）

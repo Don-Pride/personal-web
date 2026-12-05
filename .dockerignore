@@ -1,0 +1,19 @@
+# 构建上下文 = 仓库根。镜像只放代码和静态页，其余运行时挂载或根本不需要。
+.git
+.gitignore
+.env
+.env.*
+.doc
+local-rag
+data
+node_modules
+server.local.js
+edge-functions
+*.log
+**/*.log
+py-service/.venv
+py-service/__pycache__
+py-service/logs
+py-service/*.bat
+py-service/*.vbs
+README.md
