@@ -48,6 +48,8 @@ RERANK_URL = os.getenv("DASHSCOPE_RERANK_URL") or (
 )
 TOP_K = 5
 THRESHOLD = 0.4
+# 与 local-rag/lib.mjs 的 CHUNKER_VERSION 同一个值：分段文本逻辑变了，索引必须重建
+CHUNKER_VERSION = "strip-md-marker-1"
 
 RESUME = ROOT / ".doc" / "resume-v2.md"
 INDEX_PATH = ROOT / "local-rag" / "cache" / "embeddings.json"
@@ -65,7 +67,9 @@ def load_index():
     cached = json.loads(INDEX_PATH.read_text(encoding="utf-8"))
     # 与 server.local.js 同一个 hash 公式
     md = RESUME.read_text(encoding="utf-8")
-    want = hashlib.sha256(f"{EMBED_MODEL}|{DIMENSION}|{md}".encode("utf-8")).hexdigest()[:16]
+    want = hashlib.sha256(
+        f"{EMBED_MODEL}|{DIMENSION}|{CHUNKER_VERSION}|{md}".encode("utf-8")
+    ).hexdigest()[:16]
     if cached.get("hash") != want:
         rag_error = "简历或模型已变更，索引过期，请重新运行：node local-rag/02-index.mjs"
         return
@@ -116,6 +120,8 @@ def retrieve(query):
 
     cands = [{**c, "score": cosine(qv, c["vector"])} for c in rag_index["chunks"]]
     cands.sort(key=lambda c: c["score"], reverse=True)
+    # 与 Dify 一致：Top K 是候选池大小，只有向量前 Top-K 段进入重排
+    cands = cands[:TOP_K]
 
     rr = post_json(
         RERANK_URL,
