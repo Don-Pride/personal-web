@@ -97,6 +97,17 @@
     bubble.textContent = text;
   }
 
+  // Agent 工具阶段的状态文案：回答开始前的占位，答案一到就让位
+  function agentStageText(ev) {
+    if (ev.stage === 'tool') {
+      const q = ev.args && ev.args.query ? '：' + ev.args.query : '';
+      return '正在调用「' + (ev.name === 'list_works' ? '作品清单' : '资料检索') + '」' + q + '…';
+    }
+    if (ev.stage === 'tool_done') return '工具返回 ' + ev.chars + ' 字，继续思考…';
+    if (ev.stage === 'answering') return '正在组织回答…';
+    return '思考中…';
+  }
+
   // 请求失败（服务挂了 / 接口报错）时的提示。
   // 注意：这不是「答不上来」——内容层面的兜底由人设自己说，
   // 这里只说基础设施出问题，免得把故障伪装成「超出知识范围」。
@@ -117,7 +128,8 @@
 
   // 读 SSE：按空行切开每个事件，每条形如 data: {"delta": "..."}
   // 可选 data.final：服务端在收尾时若改写了整段（如邮箱护栏），用它覆盖已上屏的内容
-  async function readSse(res, onDelta, onFinal) {
+  // 可选 data.stage：Agent 模式的工具阶段状态（正在检索 / 正在组织回答）
+  async function readSse(res, onDelta, onFinal, onStage) {
     const reader = res.body.getReader();
     const decoder = new TextDecoder('utf-8');
     let buf = '';
@@ -143,6 +155,7 @@
         if (data.conversation_id) saveConversationId(data.conversation_id);
         if (data.delta) onDelta(data.delta);
         if (typeof data.final === 'string' && onFinal) onFinal(data.final);
+        if (data.stage && onStage) onStage(data);
         if (data.usage) console.log('[chat] tokens', data.usage);
       }
     }
@@ -179,6 +192,8 @@
     bumpTimeout();
 
     let botBubble = null;
+    // Agent 只走到 stage 还没出答案时置 true，出错时用它判断要不要换掉占位文案
+    let agentStageOnly = false;
     const beginBubble = () => {
       if (!botBubble) {
         if (loadingBubble.isConnected) loadingBubble.parentElement.remove();
@@ -216,17 +231,20 @@
 
     try {
       if (useAgent) {
-        const res = await fetch('/api/chat/agent', {
+        const res = await fetch('/api/chat/agent/stream', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ messages: history, conversationId: loadConversationId() }),
           signal: ctrl.signal,
         });
         bumpTimeout();
-        const data = await res.json().catch(() => ({}));
-        if (loadingBubble.isConnected) loadingBubble.parentElement.remove();
-        if (!res.ok) {
-          console.warn('[chat] agent 接口失败：', (data && data.error) || res.status);
+
+        const isSse =
+          res.ok && res.body && (res.headers.get('content-type') || '').includes('text/event-stream');
+        if (!isSse) {
+          console.warn('[chat] agent 流式接口异常：', res.status);
+          if (loadingBubble.isConnected) loadingBubble.parentElement.remove();
+          const data = await res.json().catch(() => ({}));
           const bubble = createMsgEl('bot');
           bubble.classList.add('msg__bubble--fallback');
           if (res.status === 404) {
@@ -236,16 +254,38 @@
           }
           return;
         }
-        if (data && data.conversation_id) saveConversationId(data.conversation_id);
-        console.log('[chat] agent 工具调用', data.tool_trace || []);
-        const reply = (data && data.reply) || '';
-        if (!reply) {
-          appendServiceError();
-          return;
-        }
+
+        let reply = '';
+        await readSse(
+          res,
+          (delta) => {
+            bumpTimeout();
+            agentStageOnly = false;
+            reply += delta;
+            beginBubble().textContent = reply;
+            scrollToBottom();
+          },
+          (finalText) => {
+            bumpTimeout();
+            agentStageOnly = false;
+            reply = finalText;
+            beginBubble().textContent = reply;
+            scrollToBottom();
+          },
+          // stage：工具阶段状态；回答一开始就让它让位
+          (ev) => {
+            bumpTimeout();
+            agentStageOnly = !reply;
+            if (!reply) {
+              beginBubble().textContent = agentStageText(ev);
+              scrollToBottom();
+            }
+          }
+        );
+
+        if (!reply) throw new Error('流式返回为空');
         history.push({ role: 'assistant', content: reply });
         saveStoredHistory();
-        appendBotText(reply);
         return;
       }
 
@@ -310,6 +350,11 @@
         if (loadingBubble.isConnected) loadingBubble.parentElement.remove();
         if (err && err.name === 'AbortError') appendTimeout();
         else appendServiceError(); // 连不上服务（没启动 / 网络断），没有状态码
+      } else if (agentStageOnly) {
+        // Agent 只显示了工具状态、答案没来：把占位文案换成明确的失败提示
+        botBubble.classList.add('msg__bubble--fallback');
+        botBubble.textContent =
+          err && err.name === 'AbortError' ? 'Agent 响应超时，请重试。' : 'Agent 出错了，请稍后重试。';
       }
     } finally {
       clearTimeout(idleTimer);
