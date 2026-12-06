@@ -6,11 +6,13 @@
 
 | 形态 | 入口 | 说明 |
 | --- | --- | --- |
-| 线上（EdgeOne Pages） | `edge-functions/api/chat.js`、`chat/stream.js` | 云函数代理到 Dify 云端知识库（向量检索 + qwen3-rerank）。**线上只有固定检索，没有 Agent** |
+| 线上（EdgeOne Pages） | `edge-functions/api/chat.js`、`chat/stream.js`、`chat/agent/stream.js` | 云函数代理到 Dify 云端知识库（向量检索 + qwen3-rerank）。普通聊天走固定检索；Agent 模式代理 Dify Agent 应用，工具调用在 Dify 侧执行 |
 | 本地基线（3000） | `server.js`，可选 `server.local.js` | 零依赖 Node 实现，做移植前的对照基线；`server.local.js`（含本地 RAG / Agent，被 gitignore）不进仓库 |
 | 本地成品（8001） | `py-service/app.py` | Python FastAPI 成品：本地检索（双阈值对齐 Dify）+ Agent 工具调用 + token 级流式 + 邮箱护栏 |
 
 技术栈：纯 HTML/CSS/JS 前端（无框架、无构建）；Node 内置模块基线；Python 3.12 + FastAPI + openai SDK；检索用百炼 `text-embedding-v4`（1024 维）+ `qwen3-rerank`；生成用 DeepSeek。
+
+线上环境变量（在 EdgeOne 控制台配置，不进仓库）：`DIFY_API_KEY`（Chatflow 应用）、`DIFY_AGENT_API_KEY`（Agent 应用）、`DIFY_API_URL`（可选，默认 `https://api.dify.ai/v1`）。
 
 ## 快速开始
 
@@ -54,7 +56,7 @@ node server.js
 
 访问 <http://127.0.0.1:3000>。
 
-## 接口（8001 与 Node 基线同契约）
+## 接口（8001、Node 基线与线上同契约）
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
@@ -64,7 +66,7 @@ node server.js
 | POST | `/api/chat/agent` | Agent 模式（工具循环），一次返回 |
 | POST | `/api/chat/agent/stream` | Agent 模式 SSE 流式：`stage`（工具开始/结束/回答中）→ `delta` → `usage` → `final` → `[DONE]` |
 
-Agent 工具有两个：`search_resume`（付费检索简历分段）和 `list_works`（免费返回静态作品列表）。最多 3 轮，强制收口后必须直接作答。所有回答出口都过邮箱护栏：非兜底回复里出现未授权邮箱会被整句剥离。
+Agent 工具有两个：`search_resume`（付费检索简历分段）和 `list_works`（免费返回静态作品列表）。最多 3 轮，强制收口后必须直接作答。所有回答出口都过邮箱护栏：非兜底回复里出现未授权邮箱会被整句剥离。线上 Agent 代理的是 Dify Agent 应用，工具是 Dify 侧的知识检索，不在这两个里。
 
 ## 检索与评测
 
@@ -93,7 +95,7 @@ personal/
 ├── index.html / styles.css / script.js   # 主页与聊天交互
 ├── rag.html / eval.html                  # 检索可视化、评测案例页
 ├── server.js                             # 3000 基线：静态白名单 + DeepSeek 代理
-├── edge-functions/api/chat.js、chat/stream.js  # 线上：代理到 Dify
+├── edge-functions/api/chat.js、chat/stream.js、chat/agent/stream.js  # 线上：代理到 Dify（普通/流式/Agent）
 ├── py-service/                           # 8001 成品（FastAPI）
 │   ├── app.py                            # 检索 + 对话 + Agent + SSE + 邮箱护栏
 │   ├── start.bat / stop.bat              # 裸机启动
@@ -110,4 +112,4 @@ personal/
 - API Key 只放 `.env`（被 gitignore），服务端读取，前端拿不到。
 - `.doc/`（含简历联系方式和答案基线）不进 Git，避免被静态站点直接下载。
 - 静态服务只走白名单文件，不挂载项目根目录；线上敏感资料只存在 Dify 知识库。
-- 人设唯一来源是 `.doc/system.md`：本地各服务启动时直接读取；线上由 Dify 平台配置，改完需重新上传知识库。
+- 人设分三份：`.doc/system.md` 是本地版（作品清单走 `list_works` 工具）；`system.dify-agent.md`、`system.dify-chatflow.md` 是线上两份（自带作品清单，Chatflow 版另有知识库上下文变量），改完要重新粘进 Dify 并发布。
