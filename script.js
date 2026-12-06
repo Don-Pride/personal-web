@@ -11,24 +11,32 @@
   const history = [];
 
   // Dify 会话 id：存在 sessionStorage —— 同一标签页刷新后继续同一段记忆，
-  // 新标签页/关掉重开就是全新对话；「开始新对话」会清掉它
-  const CONV_KEY = 'dify_conversation_id';
-  function loadConversationId() {
+  // 新标签页/关掉重开就是全新对话；「开始新对话」会清掉它。
+  // 普通聊天和 Agent 是两个 Dify 应用，会话 id 不通用，必须分开存，
+  // 否则切模式会拿另一边的 id 去请求，报 Conversation Not Exists
+  const CONV_KEY_CHAT = 'dify_chat_conversation_id';
+  const CONV_KEY_AGENT = 'dify_agent_conversation_id';
+  const CONV_KEY_LEGACY = 'dify_conversation_id';
+  const convKey = (isAgent) => (isAgent ? CONV_KEY_AGENT : CONV_KEY_CHAT);
+  function loadConversationId(isAgent) {
     try {
-      return sessionStorage.getItem(CONV_KEY) || '';
+      sessionStorage.removeItem(CONV_KEY_LEGACY);
+      return sessionStorage.getItem(convKey(isAgent)) || '';
     } catch (_) {
       return '';
     }
   }
-  function saveConversationId(id) {
+  function saveConversationId(id, isAgent) {
     if (!id) return;
     try {
-      sessionStorage.setItem(CONV_KEY, id);
+      sessionStorage.setItem(convKey(isAgent), id);
     } catch (_) {}
   }
   function clearConversationId() {
     try {
-      sessionStorage.removeItem(CONV_KEY);
+      sessionStorage.removeItem(CONV_KEY_CHAT);
+      sessionStorage.removeItem(CONV_KEY_AGENT);
+      sessionStorage.removeItem(CONV_KEY_LEGACY);
     } catch (_) {}
   }
 
@@ -129,7 +137,7 @@
   // 读 SSE：按空行切开每个事件，每条形如 data: {"delta": "..."}
   // 可选 data.final：服务端在收尾时若改写了整段（如邮箱护栏），用它覆盖已上屏的内容
   // 可选 data.stage：Agent 模式的工具阶段状态（正在检索 / 正在组织回答）
-  async function readSse(res, onDelta, onFinal, onStage) {
+  async function readSse(res, onDelta, onFinal, onStage, isAgent) {
     const reader = res.body.getReader();
     const decoder = new TextDecoder('utf-8');
     let buf = '';
@@ -152,7 +160,7 @@
         if (payload === '[DONE]') return;
         const data = JSON.parse(payload);
         if (data.error) throw new Error(data.error);
-        if (data.conversation_id) saveConversationId(data.conversation_id);
+        if (data.conversation_id) saveConversationId(data.conversation_id, isAgent);
         if (data.delta) onDelta(data.delta);
         if (typeof data.final === 'string' && onFinal) onFinal(data.final);
         if (data.stage && onStage) onStage(data);
@@ -207,7 +215,7 @@
       const res = await fetch('/api/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ messages: history, conversationId: loadConversationId() }),
+        body: JSON.stringify({ messages: history, conversationId: loadConversationId(false) }),
         signal: ctrl.signal,
       });
       bumpTimeout();
@@ -218,7 +226,7 @@
         appendServiceError(res.status);
         return;
       }
-      if (data && data.conversation_id) saveConversationId(data.conversation_id);
+      if (data && data.conversation_id) saveConversationId(data.conversation_id, false);
       const reply = (data && data.reply) || '';
       if (!reply) {
         appendServiceError();
@@ -234,7 +242,7 @@
         const res = await fetch('/api/chat/agent/stream', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ messages: history, conversationId: loadConversationId() }),
+          body: JSON.stringify({ messages: history, conversationId: loadConversationId(true) }),
           signal: ctrl.signal,
         });
         bumpTimeout();
@@ -280,7 +288,8 @@
               beginBubble().textContent = agentStageText(ev);
               scrollToBottom();
             }
-          }
+          },
+          true
         );
 
         if (!reply) throw new Error('流式返回为空');
@@ -292,7 +301,7 @@
       const res = await fetch('/api/chat/stream', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ messages: history, conversationId: loadConversationId() }),
+        body: JSON.stringify({ messages: history, conversationId: loadConversationId(false) }),
         signal: ctrl.signal,
       });
       bumpTimeout();
@@ -337,7 +346,9 @@
           reply = finalText;
           beginBubble().textContent = reply;
           scrollToBottom();
-        }
+        },
+        undefined,
+        false
       );
 
       if (!reply) throw new Error('流式返回为空');
@@ -398,7 +409,7 @@
   async function restoreConversation() {
     if (history.length) return; // 恢复回来之前用户已经发言，不覆盖
 
-    const convId = loadConversationId();
+    const convId = loadConversationId(false);
     if (convId) {
       try {
         const res = await fetch('/api/history?conversationId=' + encodeURIComponent(convId));

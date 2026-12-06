@@ -215,6 +215,8 @@ export async function onRequestPost(context) {
       let truncated = false;
       let sentConvId = '';
       let answering = false;
+      // Dify Agent 先按 agent_message 分片流正文，结束时再发一条带完整答案的 message 事件
+      let sawAgentAnswer = false;
       // Dify 的 agent_thought 对同一次工具调用会重复下发（observation 逐步补全），按 position 去重
       const toolSeen = new Map();
 
@@ -276,6 +278,13 @@ export async function onRequestPost(context) {
               continue;
             }
             if (!piece) continue;
+
+            if (evt.event === 'agent_message') {
+              sawAgentAnswer = true;
+            } else if (sawAgentAnswer) {
+              // 已经在 agent_message 里流过了整段，这条 message 是重复的完整答案
+              continue;
+            }
 
             if (!answering) {
               answering = true;
