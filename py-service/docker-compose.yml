@@ -30,3 +30,26 @@ services:
       timeout: 5s
       retries: 3
       start_period: 15s
+
+  # 第 18 站：向量库实验用。只绑 127.0.0.1，局域网访问不到；
+  # 密码是本地开发默认值，可用 .env 的 PGVECTOR_PASSWORD 覆盖。
+  pgvector:
+    image: docker.1ms.run/pgvector/pgvector:pg17
+    container_name: personal-pgvector
+    environment:
+      POSTGRES_DB: rag
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${PGVECTOR_PASSWORD:-rag_local_dev}
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - pgvector-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d rag"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
+
+volumes:
+  pgvector-data:
