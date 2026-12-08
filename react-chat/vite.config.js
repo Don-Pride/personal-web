@@ -1,7 +1,9 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 
-export default defineConfig({
+export default defineConfig(({ command }) => ({
+  // 构建时用相对路径：同一份 dist 既能放根路径，也能放 /react-preview/ 子路径
+  base: command === 'build' ? './' : '/',
   plugins: [react()],
   server: {
     proxy: {
@@ -11,4 +13,4 @@ export default defineConfig({
       },
     },
   },
-});
+}));
