@@ -39,6 +39,14 @@ if (!fs.existsSync(path.join(distDir, 'index.html'))) {
 fs.rmSync(outDir, { recursive: true, force: true });
 fs.cpSync(distDir, outDir, { recursive: true });
 
+// 预览固定在 /react-preview/：补 base 后，访问不带末尾斜杠也能找对资源。
+// react-chat/dist 本身仍是相对路径，后续放根路径不受影响。
+const htmlPath = path.join(outDir, 'index.html');
+const html = fs.readFileSync(htmlPath, 'utf8');
+if (!html.includes('<base ')) {
+  fs.writeFileSync(htmlPath, html.replace('<head>', '<head>\n  <base href="/react-preview/">'), 'utf8');
+}
+
 const files = [];
 for (const entry of fs.readdirSync(outDir, { recursive: true, withFileTypes: true })) {
   if (entry.isFile()) files.push(path.relative(outDir, entry.parentPath ? path.join(entry.parentPath, entry.name) : entry.name));
