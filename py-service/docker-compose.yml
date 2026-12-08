@@ -6,6 +6,7 @@
 #   .env                          密钥
 #   .doc/                         人设（system.md）+ 简历（resume-v2.md，建索引时校验 hash）
 #   local-rag/cache/embeddings.json  检索索引（改简历后重新跑 02-index 即可，不用重建镜像）
+#   data/                        多 Agent checkpoint（续聊状态，重建容器也不丢）
 services:
   personal-py:
     build:
@@ -19,6 +20,7 @@ services:
       - ../.env:/app/.env:ro
       - ../.doc:/app/.doc:ro
       - ../local-rag/cache/embeddings.json:/app/local-rag/cache/embeddings.json:ro
+      - ../data:/app/data
     restart: unless-stopped
     healthcheck:
       test:

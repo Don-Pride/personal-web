@@ -5,8 +5,10 @@
     POST /api/chat/stream  同样的请求体 -> text/event-stream
     POST /api/chat/agent          -> {"reply", "tool_trace"}
     POST /api/chat/agent/stream   -> text/event-stream（stage 事件 + delta）
+    POST /api/chat/multi-agent/stream -> 执行 + 可选审核；带 thread checkpoint
 """
 
+import asyncio
 import hashlib
 import json
 import os
@@ -15,12 +17,15 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
+from uuid import uuid4
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, StreamingResponse
 from openai import OpenAI
 from pydantic import BaseModel
+
+from multi_agent import create_multi_agent
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent  # personal/
@@ -85,6 +90,29 @@ load_index()
 app = FastAPI()
 client = OpenAI(api_key=API_KEY, base_url=BASE_URL, timeout=60)
 
+MULTI_AGENT_DB = ROOT / "data" / "multi-agent-checkpoints.sqlite"
+_multi_service = None
+_multi_service_lock = asyncio.Lock()
+THREAD_ID_RE = re.compile(r"^[A-Za-z0-9_.-]{1,80}$")
+
+
+async def get_multi_service():
+    global _multi_service
+    if _multi_service is not None:
+        return _multi_service
+    async with _multi_service_lock:
+        if _multi_service is None:
+            _multi_service = await create_multi_agent(
+                model=MODEL,
+                api_key=API_KEY,
+                base_url=BASE_URL,
+                system_prompt=SYSTEM_PROMPT + AGENT_SYSTEM_SUFFIX,
+                retrieve_fn=retrieve,
+                works=WORKS,
+                checkpoint_path=MULTI_AGENT_DB,
+            )
+    return _multi_service
+
 
 # 只放行这 5 个文件。绝不把整个项目目录挂成静态目录——
 # 那样 .env（含密钥）和 .doc/（人设、简历）都会变成可直接下载的公网文件。
@@ -93,6 +121,11 @@ STATIC_FILES = {"index.html", "rag.html", "eval.html", "styles.css", "script.js"
 
 class ChatIn(BaseModel):
     messages: list[dict]
+
+
+class MultiAgentIn(ChatIn):
+    thread_id: str = ""
+    review: str = "risk"
 
 
 def post_json(url, payload):
@@ -445,7 +478,15 @@ def sse(obj):
 
 
 @app.get("/api/health")
-def health():
+async def health():
+    multi_ready = _multi_service is not None
+    multi_error = ""
+    if not multi_ready:
+        try:
+            await get_multi_service()
+            multi_ready = True
+        except Exception as e:
+            multi_error = f"{type(e).__name__}: {e}"
     return {
         "ok": True,
         "service": "py-service",
@@ -455,6 +496,12 @@ def health():
             "ready": rag_index is not None,
             "chunks": len(rag_index["chunks"]) if rag_index else 0,
             "error": rag_error,
+        },
+        "multi_agent": {
+            "ready": multi_ready,
+            "checkpoint": str(MULTI_AGENT_DB),
+            "review_modes": ["off", "risk", "always"],
+            "error": multi_error,
         },
     }
 
@@ -579,6 +626,101 @@ def chat_agent_stream(body: ChatIn):
             yield "data: [DONE]\n\n"
 
     return StreamingResponse(gen(), media_type="text/event-stream")
+
+
+@app.post("/api/chat/multi-agent/stream")
+async def chat_multi_agent_stream(body: MultiAgentIn):
+    messages = agent_prepare(body)
+    review = (body.review or "risk").strip()
+    if review not in ("off", "risk", "always"):
+        raise HTTPException(status_code=400, detail="review 只能是 off / risk / always")
+
+    last_user_index = next(
+        (i for i in range(len(messages) - 1, -1, -1)
+         if messages[i]["role"] == "user"),
+        -1,
+    )
+    if last_user_index < 0:
+        raise HTTPException(status_code=400, detail="没有用户问题")
+    query = messages[last_user_index]["content"]
+    seed_messages = messages[:last_user_index]
+
+    thread_id = (body.thread_id or "").strip()
+    if not THREAD_ID_RE.match(thread_id):
+        thread_id = "web-" + uuid4().hex
+
+    try:
+        service = await get_multi_service()
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"多 Agent 初始化失败：{e}")
+
+    async def gen():
+        started = time.monotonic()
+        final_text = ""
+        try:
+            async for kind, val in service.stream_turn(
+                query=query,
+                thread_id=thread_id,
+                review_mode=review,
+                seed_messages=seed_messages,
+            ):
+                if kind == "stage":
+                    yield sse(val)
+                elif kind == "delta":
+                    yield sse({"delta": val})
+                elif kind == "usage":
+                    yield sse({"usage": val})
+                elif kind == "final":
+                    final_text = val
+                elif kind == "error":
+                    yield sse({"error": val})
+                    yield "data: [DONE]\n\n"
+                    return
+                elif kind == "done":
+                    reply = val.get("reply") or final_text
+                    guarded, stripped = strip_unsanctioned_email(reply)
+                    if not guarded.strip():
+                        yield sse({"error": "模型没有给出文字回答"})
+                        yield "data: [DONE]\n\n"
+                        return
+                    if stripped:
+                        print(f"⚠ 回答含未授权邮箱，已剥离：{guarded[:60]!r}")
+                    # 统一用 final 覆盖流式草稿：审核改稿、邮箱剥离和收口都以它为准
+                    yield sse({"final": guarded})
+                    review_info = val.get("review") or {}
+                    review_text = (
+                        f"ok={review_info.get('ok')} 改稿={review_info.get('changed')}"
+                        if review_info else "跳过"
+                    )
+                    print(
+                        f"多 Agent 流式完成：{time.monotonic() - started:.1f}s，"
+                        f"工具 {len(val.get('trace') or [])} 次，审核 {review_text}，"
+                        f"checkpoint {val.get('checkpointBefore')}→{val.get('checkpointAfter')}"
+                    )
+                    yield "data: [DONE]\n\n"
+                    return
+        except Exception as e:
+            yield sse({"error": f"{type(e).__name__}: {e}"})
+            yield "data: [DONE]\n\n"
+
+    return StreamingResponse(
+        gen(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+            "X-Thread-Id": thread_id,
+        },
+    )
+
+
+@app.on_event("shutdown")
+async def shutdown_multi_agent():
+    global _multi_service
+    if _multi_service is not None:
+        await _multi_service.close()
+        _multi_service = None
+
 
 
 @app.get("/")

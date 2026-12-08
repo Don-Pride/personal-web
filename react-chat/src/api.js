@@ -1,8 +1,13 @@
-async function streamEvents(url, messages, { signal, onDelta, onFinal, onStage, onStart }) {
+async function streamEvents(url, messages, opts = {}) {
+  const { signal, onDelta, onFinal, onStage, onStart, threadId, review } = opts;
+  const body = { messages };
+  if (threadId) body.thread_id = threadId;
+  if (review) body.review = review;
+
   const res = await fetch(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ messages }),
+    body: JSON.stringify(body),
     signal,
   });
 
@@ -67,4 +72,8 @@ export function streamChat(messages, opts) {
 
 export function streamAgent(messages, opts) {
   return streamEvents('/api/chat/agent/stream', messages, opts);
+}
+
+export function streamMultiAgent(messages, opts) {
+  return streamEvents('/api/chat/multi-agent/stream', messages, opts);
 }

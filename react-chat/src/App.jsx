@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import MessageList from './components/MessageList.jsx';
 import Composer from './components/Composer.jsx';
-import { streamChat, streamAgent } from './api.js';
+import { streamChat, streamMultiAgent } from './api.js';
 
 const initialMessages = [
   {
@@ -13,6 +13,23 @@ const initialMessages = [
 ];
 
 const STORAGE_KEY = 'react_chat_history';
+const THREAD_KEY = 'react_chat_thread';
+
+function newThreadId() {
+  return crypto.randomUUID?.() ?? 'web-' + Date.now() + '-' + Math.random().toString(16).slice(2);
+}
+
+function loadThreadId() {
+  try {
+    const stored = sessionStorage.getItem(THREAD_KEY);
+    if (stored) return stored;
+    const created = newThreadId();
+    sessionStorage.setItem(THREAD_KEY, created);
+    return created;
+  } catch (_) {
+    return newThreadId();
+  }
+}
 
 function loadStoredMessages() {
   try {
@@ -37,6 +54,11 @@ function agentStageText(ev) {
   }
   if (ev.stage === 'tool_done') return '工具返回 ' + ev.chars + ' 字，继续思考…';
   if (ev.stage === 'answering') return '正在组织回答…';
+  if (ev.stage === 'critic_start') return '正在审核回答…';
+  if (ev.stage === 'critic_done') {
+    return ev.changed ? '审核已修改回答，正在收尾…' : '审核通过';
+  }
+  if (ev.stage === 'critic_skip') return '风险较低，跳过审核';
   return '思考中…';
 }
 
@@ -49,6 +71,8 @@ export default function App() {
   const [pending, setPending] = useState(false);
   const [stage, setStage] = useState('');
   const [agentMode, setAgentMode] = useState(false);
+  const [criticMode, setCriticMode] = useState(false);
+  const [threadId, setThreadId] = useState(loadThreadId);
   const nextId = useRef(Math.max(99, ...messages.map((m) => m.id)) + 1);
 
   useEffect(() => {
@@ -69,8 +93,11 @@ export default function App() {
     setMessages(initialMessages);
     setPending(false);
     setStage('');
+    const nextThread = newThreadId();
+    setThreadId(nextThread);
     try {
       sessionStorage.removeItem(STORAGE_KEY);
+      sessionStorage.setItem(THREAD_KEY, nextThread);
     } catch (_) {}
   }
 
@@ -102,9 +129,11 @@ export default function App() {
         .filter((m) => !m.local && !m.error)
         .map((m) => ({ role: m.role === 'bot' ? 'assistant' : 'user', content: m.content }));
 
-      const request = useAgent ? streamAgent : streamChat;
+      const request = useAgent ? streamMultiAgent : streamChat;
       await request(history, {
         signal: ctrl.signal,
+        threadId: useAgent ? threadId : undefined,
+        review: useAgent ? (criticMode ? 'risk' : 'off') : undefined,
         onStage: (ev) => {
           bump();
           setStage(agentStageText(ev));
@@ -165,22 +194,38 @@ export default function App() {
 
   return (
     <main className="page">
-      <p className="page__eyebrow">React 重写 · 第 25 站</p>
+      <p className="page__eyebrow">React 重写 · 多 Agent</p>
       <h1 className="page__title">数字分身</h1>
       <div className="chat__panel">
         <MessageList messages={messages} pending={pending} stageText={stage} />
-        <label className="chat__agent" htmlFor="chatAgentToggle">
-          <input
-            id="chatAgentToggle"
-            className="chat__agent-box"
-            type="checkbox"
-            checked={agentMode}
-            onChange={(e) => setAgentMode(e.target.checked)}
-            disabled={isLoading}
-          />
-          <span className="chat__agent-label">Agent 模式</span>
-          <span className="chat__agent-desc">模型自己决定查不查资料</span>
-        </label>
+        <div className="chat__modes">
+          <label className="chat__agent" htmlFor="chatAgentToggle">
+            <input
+              id="chatAgentToggle"
+              className="chat__agent-box"
+              type="checkbox"
+              checked={agentMode}
+              onChange={(e) => setAgentMode(e.target.checked)}
+              disabled={isLoading}
+            />
+            <span className="chat__agent-label">Agent 模式</span>
+            <span className="chat__agent-desc">模型自己决定查不查资料</span>
+          </label>
+          {agentMode && (
+            <label className="chat__agent" htmlFor="chatCriticToggle">
+              <input
+                id="chatCriticToggle"
+                className="chat__agent-box"
+                type="checkbox"
+                checked={criticMode}
+                onChange={(e) => setCriticMode(e.target.checked)}
+                disabled={isLoading}
+              />
+              <span className="chat__agent-label">回答审核</span>
+              <span className="chat__agent-desc">数字/编号等高风险时多一道审核</span>
+            </label>
+          )}
+        </div>
         <Composer onSend={handleSend} disabled={isLoading} />
         <p className="chat__hint">
           我会记住本次对话的上下文；想重新开始，点

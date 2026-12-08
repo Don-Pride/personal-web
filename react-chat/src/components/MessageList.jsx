@@ -28,6 +28,12 @@ export default function MessageList({ messages, pending, stageText }) {
           )}
         </div>
       )}
+      {!pending && stageText && (
+        <div className="msg msg--bot">
+          <div className="msg__avatar">承</div>
+          <div className="msg__bubble">{stageText}</div>
+        </div>
+      )}
     </div>
   );
 }

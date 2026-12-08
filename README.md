@@ -65,8 +65,11 @@ node server.js
 | POST | `/api/chat/stream` | 普通问答 SSE 流式 |
 | POST | `/api/chat/agent` | Agent 模式（工具循环），一次返回 |
 | POST | `/api/chat/agent/stream` | Agent 模式 SSE 流式：`stage`（工具开始/结束/回答中）→ `delta` → `usage` → `final` → `[DONE]` |
+| POST | `/api/chat/multi-agent/stream` | 多 Agent SSE 流式：`thread_id` 续聊 + `review=off/risk/always` 审核；阶段额外含 `critic_start/done/skip`，最终答案以 `final` 为准 |
 
 Agent 工具有两个：`search_resume`（付费检索简历分段）和 `list_works`（免费返回静态作品列表）。最多 3 轮，强制收口后必须直接作答。所有回答出口都过邮箱护栏：非兜底回复里出现未授权邮箱会被整句剥离。线上 Agent 代理的是 Dify Agent 应用，工具是 Dify 侧的知识检索，不在这两个里。
+
+多 Agent 接口用 LangGraph + SQLite checkpoint 保存每个 `thread_id` 的状态，进程重启后仍可续聊；`review=risk` 只在数字/编号等高风险回答上追加 critic 审核。React 版前端在 `react-chat/`，构建产物同步到 `react-preview/`。
 
 ## 检索与评测
 
@@ -98,9 +101,13 @@ personal/
 ├── edge-functions/api/chat.js、chat/stream.js、chat/agent/stream.js  # 线上：代理到 Dify（普通/流式/Agent）
 ├── py-service/                           # 8001 成品（FastAPI）
 │   ├── app.py                            # 检索 + 对话 + Agent + SSE + 邮箱护栏
+│   ├── multi_agent.py                    # LangGraph 多 Agent：checkpoint + critic 审核
+│   ├── test_multi_agent_eval.py          # 6 题成品接口回归
 │   ├── start.bat / stop.bat              # 裸机启动
 │   ├── Dockerfile / docker-compose.yml   # 容器版（挂载 .env / .doc / 索引）
 │   └── pyproject.toml
+├── react-chat/                           # React 19 + Vite 前端（Agent/审核开关、thread 续聊）
+├── react-preview/                        # react-chat 的构建产物（/react-preview/ 预览）
 ├── local-rag/                            # 离线索引、评测、回归、CI（本地专用）
 ├── .doc/                                 # 人设（system.md）、简历、评测记录（不进 Git）
 ├── .env.example

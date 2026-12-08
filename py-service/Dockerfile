@@ -22,7 +22,7 @@ WORKDIR /app/py-service
 COPY py-service/pyproject.toml py-service/uv.lock ./
 RUN uv sync --frozen --no-dev
 
-COPY py-service/app.py ./
+COPY py-service/app.py py-service/multi_agent.py ./
 
 # 静态页：app.py 的白名单只有这五个文件
 COPY index.html styles.css script.js rag.html eval.html /app/

@@ -138,6 +138,12 @@ body {
   gap: 10px;
 }
 
+.chat__modes {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
 .chat__agent {
   display: flex;
   align-items: center;
