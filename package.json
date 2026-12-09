@@ -8,6 +8,8 @@
     "start": "node server.js",
     "ci": "node local-rag/17-ci.mjs",
     "ci:dry": "node local-rag/17-ci.mjs --dry-run",
+    "ci:multiturn": "node scripts/ci-multiturn.mjs",
+    "ci:multiturn:dry": "node scripts/ci-multiturn.mjs --dry-run",
     "build:preview": "node scripts/build-react-preview.mjs"
   },
   "repository": {

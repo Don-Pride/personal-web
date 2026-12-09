@@ -80,13 +80,20 @@ Agent 工具有两个：`search_resume`（付费检索简历分段）和 `list_w
   - `06-eval` / `08-answer-eval` / `09-regress` / `10-answer-regress`：评测与回归
   - `11-regress-all`：检索 + 答案一起回归
   - `14-agent-regress` / `15-agent-vs-fixed` / `16-hybrid-eval`：Agent 回归、Agent 与固定检索对照、混合检索实验
-  - `17-ci`：本地 CI 门禁，一条命令串起 11 和 14
+  - `17-ci`：本地 CI 门禁，一条命令串起 11、14 和多轮上下文回归
 
-本地 CI 用法（会真实调模型，约 0.05–0.10 元）：
+本地 CI 用法（会真实调模型，约 0.05–0.12 元）：
 
 ```powershell
 npm run ci:dry   # 只查前置：密钥、资料、索引、三份基线、8001 健康
-npm run ci       # 加 --yes 实跑：检索回归 + 10 题答案回归 + 6 题 Agent 回归
+npm run ci       # 加 --yes 实跑：检索 + 答案 + Agent + 多轮上下文
+```
+
+多轮门禁的入口在仓库里，不依赖本地 `local-rag/`；换机器或重新 clone 后也能单独跑：
+
+```powershell
+npm run ci:multiturn:dry        # 只查测试文件和 8001 的 multi_agent.ready
+npm run ci:multiturn -- --yes   # 同一 thread 连问 3 轮，强制开启 critic
 ```
 
 退出码：`0` 全过；`1` 有退化；`2` 前置不满足或未确认。
@@ -103,11 +110,13 @@ personal/
 │   ├── app.py                            # 检索 + 对话 + Agent + SSE + 邮箱护栏
 │   ├── multi_agent.py                    # LangGraph 多 Agent：checkpoint + critic 审核
 │   ├── test_multi_agent_eval.py          # 6 题成品接口回归
+│   ├── test_multi_agent_multiturn.py     # 同一 thread 3 轮 critic 回归
 │   ├── start.bat / stop.bat              # 裸机启动
 │   ├── Dockerfile / docker-compose.yml   # 容器版（挂载 .env / .doc / 索引）
 │   └── pyproject.toml
 ├── react-chat/                           # React 19 + Vite 前端（Agent/审核开关、thread 续聊）
 ├── react-preview/                        # react-chat 的构建产物（/react-preview/ 预览）
+├── scripts/ci-multiturn.mjs              # 仓库内的多轮门禁入口（不依赖 local-rag/）
 ├── local-rag/                            # 离线索引、评测、回归、CI（本地专用）
 ├── .doc/                                 # 人设（system.md）、简历、评测记录（不进 Git）
 ├── .env.example
