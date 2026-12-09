@@ -66,6 +66,13 @@ async function streamEvents(url, messages, opts = {}) {
   return finalText;
 }
 
+const LOOPBACK = /^(localhost|127\.\d+\.\d+\.\d+|\[?::1\]?)$/;
+const PRIVATE_LAN = /^(10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+)$/;
+
+export const isLocalBackend =
+  typeof window !== 'undefined' &&
+  (LOOPBACK.test(window.location.hostname) || PRIVATE_LAN.test(window.location.hostname));
+
 export function streamChat(messages, opts) {
   return streamEvents('/api/chat/stream', messages, opts);
 }

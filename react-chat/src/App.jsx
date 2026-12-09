@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import MessageList from './components/MessageList.jsx';
 import Composer from './components/Composer.jsx';
-import { streamChat, streamMultiAgent } from './api.js';
+import { streamChat, streamAgent, streamMultiAgent, isLocalBackend } from './api.js';
 
 const initialMessages = [
   {
@@ -129,11 +129,12 @@ export default function App() {
         .filter((m) => !m.local && !m.error)
         .map((m) => ({ role: m.role === 'bot' ? 'assistant' : 'user', content: m.content }));
 
-      const request = useAgent ? streamMultiAgent : streamChat;
+      const localAgent = useAgent && isLocalBackend;
+      const request = localAgent ? streamMultiAgent : useAgent ? streamAgent : streamChat;
       await request(history, {
         signal: ctrl.signal,
-        threadId: useAgent ? threadId : undefined,
-        review: useAgent ? (criticMode ? 'risk' : 'off') : undefined,
+        threadId: localAgent ? threadId : undefined,
+        review: localAgent ? (criticMode ? 'risk' : 'off') : undefined,
         onStage: (ev) => {
           bump();
           setStage(agentStageText(ev));
@@ -194,7 +195,7 @@ export default function App() {
 
   return (
     <main className="page">
-      <p className="page__eyebrow">React 重写 · 多 Agent</p>
+      <p className="page__eyebrow">React 重写 · {isLocalBackend ? '多 Agent' : 'Agent'}</p>
       <h1 className="page__title">数字分身</h1>
       <div className="chat__panel">
         <MessageList messages={messages} pending={pending} stageText={stage} />
@@ -211,7 +212,7 @@ export default function App() {
             <span className="chat__agent-label">Agent 模式</span>
             <span className="chat__agent-desc">模型自己决定查不查资料</span>
           </label>
-          {agentMode && (
+          {agentMode && isLocalBackend && (
             <label className="chat__agent" htmlFor="chatCriticToggle">
               <input
                 id="chatCriticToggle"

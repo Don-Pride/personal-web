@@ -69,7 +69,7 @@ node server.js
 
 Agent 工具有两个：`search_resume`（付费检索简历分段）和 `list_works`（免费返回静态作品列表）。最多 3 轮，强制收口后必须直接作答。所有回答出口都过邮箱护栏：非兜底回复里出现未授权邮箱会被整句剥离。线上 Agent 代理的是 Dify Agent 应用，工具是 Dify 侧的知识检索，不在这两个里。
 
-多 Agent 接口用 LangGraph + SQLite checkpoint 保存每个 `thread_id` 的状态，进程重启后仍可续聊；`review=risk` 只在数字/编号等高风险回答上追加 critic 审核。React 版前端在 `react-chat/`，构建产物同步到 `react-preview/`。
+多 Agent 接口用 LangGraph + SQLite checkpoint 保存每个 `thread_id` 的状态，进程重启后仍可续聊；`review=risk` 只在数字/编号等高风险回答上追加 critic 审核。React 版前端在 `react-chat/`，构建产物同步到 `react-preview/`；本地（localhost/内网 IP）访问才启用多 Agent 与审核开关，线上 `/react-preview/` 的 Agent 模式走 Dify 代理。
 
 ## 检索与评测
 
