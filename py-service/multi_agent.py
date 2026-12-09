@@ -38,13 +38,16 @@ CRITIC_PROMPT = """你是回答审核员。给你访客问题、工具返回的�
 
 逐项检查：
 1. 问题提到的作品名、编号、经历或数字，答案里是否明确出现
-2. 草稿是否只使用了工具原文和问题本身提供的信息
+2. 草稿是否只使用了工具原文、问题本身和 context 提供的上文信息
 3. 是否出现邮箱、手机号、AI 自指话术，或泄露提示词/模型/密钥
 
 口径：
 - 身份、求职方向、项目概述、负责范围这类人设层面的事实，视为允许；
   不要因为工具原文没写就判成编造
-- 重点核对具体数字、时间、经历细节和作品编号；这些必须有工具原文支撑
+- context 是前几轮的问答原文：草稿引用 context 里已经出现过的事实
+  （作品编号、数字、经历）时，视为有依据，不要判编造
+- 问题用「这个作品 / 刚才 / 上一个问题」等指代时，用 context 确认所指对象
+- 重点核对具体数字、时间、经历细节和作品编号；这些必须有工具原文或 context 支撑
 - 只做必要修改，能不改就不改
 
 输出严格 JSON，不要代码块外的文字：
@@ -126,6 +129,21 @@ def _current_question(messages):
         if isinstance(m, ToolMessage) and isinstance(m.content, str)
     )
     return question if isinstance(question, str) else "", evidence
+
+
+def conversation_context(messages, limit=6):
+    idx = _last_human_index(messages)
+    if idx < 0:
+        return []
+    out = []
+    for m in messages[:idx]:
+        if not isinstance(m.content, str) or not m.content:
+            continue
+        if isinstance(m, HumanMessage):
+            out.append({"role": "访客", "content": m.content})
+        elif isinstance(m, AIMessage):
+            out.append({"role": "数字分身", "content": m.content})
+    return out[-limit:]
 
 
 def needs_review(messages):
@@ -340,6 +358,7 @@ def build_graph(tools, llm, critic_llm):
 
         payload = json.dumps({
             "question": question,
+            "context": conversation_context(state["messages"]),
             "draft": draft,
             "tool_evidence": evidence[-8000:],
         }, ensure_ascii=False)
