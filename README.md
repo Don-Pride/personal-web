@@ -71,6 +71,21 @@ Agent 工具有两个：`search_resume`（付费检索简历分段）和 `list_w
 
 多 Agent 接口用 LangGraph + SQLite checkpoint 保存每个 `thread_id` 的状态，进程重启后仍可续聊；`review=risk` 只在数字/编号等高风险回答上追加 critic 审核。React 版前端在 `react-chat/`，构建产物同步到 `react-preview/`；本地（localhost/内网 IP）访问才启用多 Agent 与审核开关，线上 `/react-preview/` 的 Agent 模式走 Dify 代理。
 
+## Agent 使用口径与成本
+
+默认走固定检索，Agent 只在「列全作品、比较作品、跨简历与作品清单、多步查证」时开；普通事实、寒暄、隐私题不走 Agent。Agent 开关默认关闭，最多 3 轮工具、单次模型调用 60s 超时。
+
+2026-12-09 本地 6 题同题对照（`deepseek-v4-flash`，单次样本）：
+
+| 指标 | Agent | 固定检索 |
+|---|---|---|
+| 逐题通过 | 6/6 | 4/6 |
+| 平均耗时 | 5.0s | 4.9s |
+| 总 token / 题 | 5,215 | 2,628 |
+| 总 token 倍数 | 约 2.0× | 1× |
+
+线上 Dify 的实际 token 以控制台日志为准；上表是本地同题、同模型的口径，用来看相对成本。稳定净收益是跨源题：作品编号只存在于 `list_works` 的返回里，固定检索拿不到；Agent 用 `search_resume → list_works` 答出 W-03。常规题固定检索够用，所以 Agent 不默认开；金额按 DeepSeek 控制台单价乘 token，不用固定人民币数。
+
 ## 检索与评测
 
 - `rag.html`：检索过程可视化（向量召回 → 重排 → 阈值），含与 Dify 的对照
