@@ -92,6 +92,55 @@ function json(status, payload) {
   });
 }
 
+function num(v) {
+  const n = Number(v);
+  return Number.isFinite(n) ? n : 0;
+}
+
+// Dify 流式 token 汇总在 message_end.metadata.usage；转给前端做每日预算
+function usageOf(evt) {
+  const raw = (evt && evt.metadata && evt.metadata.usage) || (evt && evt.usage);
+  if (!raw) return null;
+  const tin = num(raw.prompt_tokens != null ? raw.prompt_tokens : raw.input_tokens);
+  const tout = num(raw.completion_tokens != null ? raw.completion_tokens : raw.output_tokens);
+  const total = num(raw.total_tokens) || tin + tout;
+  if (!tin && !tout && !total) return null;
+  return { in: tin, out: tout, total };
+}
+
+// 一次上游流式请求；失败统一抛错，由调用方决定转成 JSON 错误还是重试
+const UPSTREAM_TIMEOUT = 60000;
+
+async function fetchUpstream(baseUrl, apiKey, query, cid) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), UPSTREAM_TIMEOUT);
+  try {
+    const upstream = await fetch(`${baseUrl}/chat-messages`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify({
+        inputs: {},
+        query,
+        response_mode: 'streaming',
+        conversation_id: cid,
+        user: 'web-visitor',
+      }),
+      signal: controller.signal,
+    });
+    if (!upstream.ok) {
+      const data = await upstream.json().catch(() => ({}));
+      throw new Error((data && data.message) || `Dify 返回错误: ${upstream.status}`);
+    }
+    return { upstream, timer };
+  } catch (err) {
+    clearTimeout(timer);
+    throw err;
+  }
+}
+
 // 无存储版防护（KV 审核通过前）：体积上限、提问长度上限、回答截断。
 // 只能止血：挡不住换 IP 或直接 curl 的刷取，真正的频率限制要等 KV。
 // 曾加过 Origin 校验，但预览链接环境里浏览器带的 Origin 不可预期（实测全站 403 误伤），已移除。
@@ -156,47 +205,21 @@ export async function onRequestPost(context) {
     return json(500, { error: '服务端未配置 DIFY_API_KEY，请在 EdgeOne 环境变量中设置' });
   }
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 60000);
-
-  let upstream;
+  let launch;
   try {
-    upstream = await fetch(`${difyBaseUrl}/chat-messages`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${difyApiKey}`,
-      },
-      body: JSON.stringify({
-        inputs: {},
-        query,
-        response_mode: 'streaming',
-        conversation_id: conversationId,
-        user: 'web-visitor',
-      }),
-      signal: controller.signal,
-    });
+    launch = await fetchUpstream(difyBaseUrl, difyApiKey, query, conversationId);
   } catch (err) {
-    clearTimeout(timer);
     const message = err && err.name === 'AbortError' ? '请求超时' : (err && err.message) || '请求 Dify 失败';
-    return json(502, { error: message });
-  }
-
-  if (!upstream.ok) {
-    clearTimeout(timer);
-    const data = await upstream.json().catch(() => ({}));
-    const message = (data && data.message) || `Dify 返回错误: ${upstream.status}`;
     return json(502, { error: message });
   }
 
   const encoder = new TextEncoder();
   const decoder = new TextDecoder('utf-8');
-  const think = makeThinkFilter();
-  const reason = makeReasoningFilter();
 
   const stream = new ReadableStream({
     async start(ctrl) {
       let closed = false;
+      let timer = launch.timer;
       const send = (obj) => {
         if (!closed) ctrl.enqueue(encoder.encode('data: ' + JSON.stringify(obj) + '\n\n'));
       };
@@ -209,71 +232,115 @@ export async function onRequestPost(context) {
         ctrl.close();
       };
 
-      const reader = upstream.body.getReader();
-      let buf = '';
       let full = '';
       let errored = false;
       let truncated = false;
       let sentConvId = '';
+      let usageSent = false;
 
-      try {
-        for (;;) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          buf += decoder.decode(value, { stream: true });
+      const consume = async (upstream) => {
+        const think = makeThinkFilter();
+        const reason = makeReasoningFilter();
+        const reader = upstream.body.getReader();
+        let buf = '';
+        try {
+          for (;;) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            buf += decoder.decode(value, { stream: true });
 
-          let idx;
-          while ((idx = buf.indexOf('\n')) !== -1) {
-            const line = buf.slice(0, idx).trim();
-            buf = buf.slice(idx + 1);
-            if (!line.startsWith('data:')) continue;
-            const payloadStr = line.slice(5).trim();
-            if (!payloadStr || payloadStr === '[DONE]') continue;
+            let idx;
+            while ((idx = buf.indexOf('\n')) !== -1) {
+              const line = buf.slice(0, idx).trim();
+              buf = buf.slice(idx + 1);
+              if (!line.startsWith('data:')) continue;
+              const payloadStr = line.slice(5).trim();
+              if (!payloadStr || payloadStr === '[DONE]') continue;
 
-            let evt;
-            try {
-              evt = JSON.parse(payloadStr);
-            } catch (_) {
-              continue;
-            }
-            if (evt.event === 'error' || evt.error) {
-              errored = true;
-              send({ error: evt.message || (evt.error && evt.error.message) || '上游返回错误' });
-              break;
-            }
-            // 新会话时 Dify 在这里下发 conversation_id，补发给前端保存；
-            // 必须放在 answer 判空之前（首条消息事件可能只带 id）
-            if (evt.conversation_id && !sentConvId) {
-              sentConvId = evt.conversation_id;
-              send({ conversation_id: sentConvId });
-            }
-            const piece = typeof evt.answer === 'string' ? evt.answer : '';
-            if (!piece) continue;
-            const visible = reason(think(piece));
-            if (visible) {
-              const room = MAX_REPLY - full.length;
-              const take = room > 0 ? visible.slice(0, room) : '';
-              if (take) {
-                full += take;
-                send({ delta: take });
+              let evt;
+              try {
+                evt = JSON.parse(payloadStr);
+              } catch (_) {
+                continue;
               }
-              if (take.length < visible.length) {
-                truncated = true;
-                // 达到上限就断开上游，让 Dify 停止继续生成，省额度
-                try {
-                  await reader.cancel();
-                } catch (_) {}
+              if (evt.event === 'error' || evt.error) {
+                errored = true;
+                send({ error: evt.message || (evt.error && evt.error.message) || '上游返回错误' });
                 break;
               }
+              // 新会话时 Dify 在这里下发 conversation_id，补发给前端保存；
+              // 必须放在 answer 判空之前（首条消息事件可能只带 id）
+              if (evt.conversation_id && !sentConvId) {
+                sentConvId = evt.conversation_id;
+                send({ conversation_id: sentConvId });
+              }
+              if (evt.event === 'message_end') {
+                const usage = usageOf(evt);
+                if (usage && !usageSent) {
+                  usageSent = true;
+                  send({ usage });
+                }
+                continue;
+              }
+              // 知识库限额、节点报错等最终以 workflow_finished 的 failed 收尾（不是 event:"error"），
+              // 不看这里就会被当成「空回答」；已出字时只记日志，不打断正文
+              if (evt.event === 'workflow_finished' && evt.data && evt.data.status === 'failed') {
+                const raw = String(evt.data.error || '').trim();
+                if (!full.trim()) {
+                  errored = true;
+                  send({ error: /rate limit/i.test(raw) ? '知识库请求太频繁，请稍后再试' : raw || '上游工作流执行失败，请稍后再试' });
+                  break;
+                }
+                console.warn('上游工作流以 failed 收尾（已输出正文，忽略）', raw.slice(0, 120));
+                continue;
+              }
+              const piece = typeof evt.answer === 'string' ? evt.answer : '';
+              if (!piece) continue;
+              const visible = reason(think(piece));
+              if (visible) {
+                const room = MAX_REPLY - full.length;
+                const take = room > 0 ? visible.slice(0, room) : '';
+                if (take) {
+                  full += take;
+                  send({ delta: take });
+                }
+                if (take.length < visible.length) {
+                  truncated = true;
+                  // 达到上限就断开上游，让 Dify 停止继续生成，省额度
+                  try {
+                    await reader.cancel();
+                  } catch (_) {}
+                  break;
+                }
+              }
             }
+            if (errored || truncated) break;
           }
-          if (errored || truncated) break;
+        } catch (err) {
+          send({ error: (err && err.message) || '读取上游流失败' });
+          errored = true;
+        } finally {
+          clearTimeout(timer);
         }
-      } catch (err) {
-        send({ error: (err && err.message) || '读取上游流失败' });
-        errored = true;
-      } finally {
-        clearTimeout(timer);
+      };
+
+      await consume(launch.upstream);
+
+      // Dify 偶发只回 workflow 事件、没有 message（实测约 1/3，重开即恢复）；
+      // 用户还没看到任何字时原样重试一次
+      if (!errored && !truncated && !full.trim()) {
+        let retry = null;
+        try {
+          retry = await fetchUpstream(difyBaseUrl, difyApiKey, query, sentConvId || conversationId);
+        } catch (err) {
+          send({ error: (err && err.name === 'AbortError' ? '请求超时' : (err && err.message)) || '请求 Dify 失败' });
+          errored = true;
+        }
+        if (retry) {
+          timer = retry.timer;
+          full = '';
+          await consume(retry.upstream);
+        }
       }
 
       if (!errored) {
@@ -285,14 +352,14 @@ export async function onRequestPost(context) {
           console.warn('回答含未授权邮箱，已剥离');
           send({ final: guarded.text });
         }
-        if (!guarded.text) {
+        if (!guarded.text.trim()) {
           send({ delta: '抱歉，没有获取到有效回答，请稍后再试。' });
         }
       }
       finish();
     },
     cancel() {
-      clearTimeout(timer);
+      clearTimeout(launch.timer);
     },
   });
 

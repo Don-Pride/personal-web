@@ -12,7 +12,7 @@
 
 技术栈：纯 HTML/CSS/JS 前端（无框架、无构建）；Node 内置模块基线；Python 3.12 + FastAPI + openai SDK；检索用百炼 `text-embedding-v4`（1024 维）+ `qwen3-rerank`；生成用 DeepSeek。
 
-线上环境变量（在 EdgeOne 控制台配置，不进仓库）：`DIFY_API_KEY`（Chatflow 应用）、`DIFY_AGENT_API_KEY`（Agent 应用）、`DIFY_API_URL`（可选，默认 `https://api.dify.ai/v1`）。
+线上环境变量（在 EdgeOne 控制台配置，不进仓库）：`DIFY_API_KEY`（Chatflow 应用）、`DIFY_AGENT_API_KEY`（Agent 应用）、`DIFY_API_URL`（可选，默认 `https://api.dify.ai/v1`）、`AGENT_ENABLED`（可选，设为 `0` / `false` / `off` 一键关闭 Agent，普通聊天不受影响）。本地 8001 也认 `AGENT_ENABLED`。
 
 ## 快速开始
 
@@ -62,9 +62,9 @@ node server.js
 | --- | --- | --- |
 | GET | `/api/health` | 健康检查：模型名、索引是否就绪、分段数 |
 | POST | `/api/chat` | 普通问答（固定检索），一次返回 |
-| POST | `/api/chat/stream` | 普通问答 SSE 流式 |
+| POST | `/api/chat/stream` | 普通问答 SSE 流式；空回答自动重试一次，工作流 `failed` 透传错误 |
 | POST | `/api/chat/agent` | Agent 模式（工具循环），一次返回 |
-| POST | `/api/chat/agent/stream` | Agent 模式 SSE 流式：`stage`（工具开始/结束/回答中）→ `delta` → `usage` → `final` → `[DONE]` |
+| POST | `/api/chat/agent/stream` | Agent 模式 SSE 流式：`stage`（工具开始/结束/回答中）→ `delta` → `usage` → `final` → `[DONE]`；Agent 失败且未出正文时先发 `stage:"fallback"` 并自动切固定检索 |
 | POST | `/api/chat/multi-agent/stream` | 多 Agent SSE 流式：`thread_id` 续聊 + `review=off/risk/always` 审核；阶段额外含 `critic_start/done/skip`，最终答案以 `final` 为准 |
 
 Agent 工具有两个：`search_resume`（付费检索简历分段）和 `list_works`（免费返回静态作品列表）。最多 3 轮，强制收口后必须直接作答。所有回答出口都过邮箱护栏：非兜底回复里出现未授权邮箱会被整句剥离。线上 Agent 代理的是 Dify Agent 应用，工具是 Dify 侧的知识检索，不在这两个里。
@@ -85,6 +85,33 @@ Agent 工具有两个：`search_resume`（付费检索简历分段）和 `list_w
 | 总 token 倍数 | 约 2.0× | 1× |
 
 线上 Dify 的实际 token 以控制台日志为准；上表是本地同题、同模型的口径，用来看相对成本。稳定净收益是跨源题：作品编号只存在于 `list_works` 的返回里，固定检索拿不到；Agent 用 `search_resume → list_works` 答出 W-03。常规题固定检索够用，所以 Agent 不默认开；金额按 DeepSeek 控制台单价乘 token，不用固定人民币数。
+
+2026-12-10 线上同题实测（本地起 edge functions 代理、真连 Dify，`scripts/agent-online-cost.mjs`，单次样本两轮）：
+
+| 指标 | Agent | 固定检索 |
+|---|---|---|
+| 逐题通过 | 6/6 | 4/6（G05/G06 空答，原因见下） |
+| 平均耗时 | 7.0s | 4.5–4.8s |
+| 总 token / 6 题 | 56,928 / 62,857（入+出，两轮） | 13,097 / 13,337 |
+| 总 token 倍数 | 约 4.3–4.7× | 1× |
+
+两轮固定检索的 4/6 不是内容缺失：当时 Dify 知识库请求超出订阅限额，工作流以 `failed` 收尾、没有正文。代理现在把这类失败透传成错误提示（限额文案显示为「知识库请求太频繁，请稍后再试」），不再伪装成「空回答」；工作流成功但一条消息都没有时自动重试一次。免费/沙箱订阅有知识库请求限额，连续跑自动化评测会触发，跑前留间隔。
+
+2026-12-10 起，两个线上代理都会把 Dify 的 token 汇总（`message_end.metadata.usage`）以 `usage` 事件透传给前端，Agent 和固定检索共用同一套 6 题对照脚本：
+
+```powershell
+node scripts/agent-online-cost.mjs --dry-run
+node scripts/agent-online-cost.mjs --yes                      # 本地 8001
+node scripts/agent-online-cost.mjs --yes --base https://<预览域名> --cookie "eo_token=..."  # 线上
+```
+
+线上跑时带 `--no-tools` 跳过本地工具断言（Dify 侧工具在云端执行），连续跑加 `--delay 1500` 拉开间隔，避免触发订阅的知识库限额。脚本结果写到 `local-rag/logs/online-cost-*.json`（本地专用）。线上必须是部署了新版 edge functions 的预览/正式地址，否则拿不到 `usage`。
+
+### 每日预算与降级（无 KV 版）
+
+- 前端按浏览器记账：`localStorage` 的 `agent_token_budget_v1`，静态页与 React 版共用，每天 60,000 tokens；用完后 Agent 开关自动取消并禁用，普通模式不受影响。
+- 这不是服务端强限制：换浏览器或直接 curl 可以绕过。KV 审核通过前的止血手段是 `AGENT_ENABLED=0` 一键关 Agent，加上现有的体积/长度/轮次/超时上限。
+- Agent 超时或上游失败且还没输出正文时，线上自动回退 Chatflow 固定检索，本地自动回退 `retrieve()`；已出正文则只报错，不拼接两段答案。
 
 ## 检索与评测
 
@@ -132,6 +159,7 @@ personal/
 ├── react-chat/                           # React 19 + Vite 前端（Agent/审核开关、thread 续聊）
 ├── react-preview/                        # react-chat 的构建产物（/react-preview/ 预览）
 ├── scripts/ci-multiturn.mjs              # 仓库内的多轮门禁入口（不依赖 local-rag/）
+├── scripts/agent-online-cost.mjs         # 6 题 Agent / 固定检索 token 对照（本地或线上）
 ├── local-rag/                            # 离线索引、评测、回归、CI（本地专用）
 ├── .doc/                                 # 人设（system.md）、简历、评测记录（不进 Git）
 ├── .env.example
@@ -143,4 +171,5 @@ personal/
 - API Key 只放 `.env`（被 gitignore），服务端读取，前端拿不到。
 - `.doc/`（含简历联系方式和答案基线）不进 Git，避免被静态站点直接下载。
 - 静态服务只走白名单文件，不挂载项目根目录；线上敏感资料只存在 Dify 知识库。
+- 每日 Agent 预算是浏览器端软限额（`localStorage`），服务端没有 KV 前无法全局强制；防刷靠 `AGENT_ENABLED` 开关和单请求上限，KV 通过后再补真正的服务端限流。
 - 人设分三份：`.doc/system.md` 是本地版（作品清单走 `list_works` 工具）；`system.dify-agent.md`、`system.dify-chatflow.md` 是线上两份（自带作品清单，Chatflow 版另有知识库上下文变量），改完要重新粘进 Dify 并发布。

@@ -1,5 +1,5 @@
 async function streamEvents(url, messages, opts = {}) {
-  const { signal, onDelta, onFinal, onStage, onStart, threadId, review } = opts;
+  const { signal, onDelta, onFinal, onStage, onUsage, onStart, threadId, review } = opts;
   const body = { messages };
   if (threadId) body.thread_id = threadId;
   if (review) body.review = review;
@@ -49,6 +49,7 @@ async function streamEvents(url, messages, opts = {}) {
       if (data.error) throw new Error(data.error);
 
       if (data.stage && onStage) onStage(data);
+      if (data.usage && onUsage) onUsage(data.usage);
       if (typeof data.delta === 'string' && data.delta) {
         if (!started) {
           started = true;

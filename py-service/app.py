@@ -220,10 +220,8 @@ def strip_unsanctioned_email(reply):
     return (text or FALLBACK_MARK + "。"), True
 
 
-def prepare(body):
-    """清洗消息 + 用最后一条用户消息检索。检索失败时这里就抛错，还没开始推流。"""
-    cleaned = clean_messages(body)
-
+def with_retrieval(cleaned):
+    """人设 + 固定检索资料，/api/chat 与 Agent 回退共用这一份。"""
     if rag_index is None:
         raise HTTPException(status_code=503, detail=rag_error or "本地索引未就绪")
 
@@ -238,6 +236,11 @@ def prepare(body):
         print(f"检索「{last_user['content'][:30]}」→ {ids or '（0 段过阈值，无资料送入）'}")
 
     return [{"role": "system", "content": build_system(chunks)}, *cleaned]
+
+
+def prepare(body):
+    """清洗消息 + 用最后一条用户消息检索。检索失败时这里就抛错，还没开始推流。"""
+    return with_retrieval(clean_messages(body))
 
 
 # ---------- Agent（函数调用）：与 server.local.js 的 runAgent 同一套闭环 ----------
@@ -317,7 +320,17 @@ WORKS = [
 ]
 
 
+FALLBACK_REASON = "Agent 暂不可用，已切换固定检索"
+
+
+def agent_disabled():
+    v = (os.getenv("AGENT_ENABLED") or "").strip().lower()
+    return v in ("0", "false", "off")
+
+
 def agent_prepare(body):
+    if agent_disabled():
+        raise HTTPException(status_code=503, detail="Agent 模式暂时关闭，请使用普通模式。")
     if not os.getenv("DEEPSEEK_API_KEY"):
         raise HTTPException(
             status_code=400,
@@ -326,6 +339,51 @@ def agent_prepare(body):
     if rag_index is None:
         raise HTTPException(status_code=503, detail=rag_error or "本地索引未就绪")
     return clean_messages(body)
+
+
+def fixed_stream(messages, reason):
+    """Agent 失败时的兜底：固定检索 + 流式回答，事件格式与 agent_loop 一致。"""
+    yield ("stage", {"stage": "fallback", "reason": reason, "fallback": True})
+    try:
+        convo = with_retrieval(messages)
+    except HTTPException as e:
+        yield ("error", str(e.detail))
+        return
+
+    content = ""
+    usage_in = usage_out = 0
+    try:
+        stream = client.chat.completions.create(
+            model=MODEL,
+            messages=convo,
+            stream=True,
+            stream_options={"include_usage": True},
+        )
+        for chunk in stream:
+            if chunk.choices and chunk.choices[0].delta.content:
+                piece = chunk.choices[0].delta.content
+                content += piece
+                yield ("delta", piece)
+            if chunk.usage:
+                usage_in = chunk.usage.prompt_tokens or 0
+                usage_out = chunk.usage.completion_tokens or 0
+    except Exception as e:
+        yield ("error", f"{type(e).__name__}: {e}")
+        return
+
+    yield ("usage", {"in": usage_in, "out": usage_out})
+    yield ("done", (content, []))
+
+
+def fixed_reply(messages):
+    """阻塞版兜底：固定检索 + 一次性回答。"""
+    convo = with_retrieval(messages)
+    resp = client.chat.completions.create(model=MODEL, messages=convo)
+    usage = resp.usage
+    usage_out = (
+        {"in": usage.prompt_tokens, "out": usage.completion_tokens} if usage else None
+    )
+    return (resp.choices[0].message.content or ""), usage_out
 
 
 def stream_once(convo, tools):
@@ -572,19 +630,27 @@ def chat_stream(body: ChatIn):
 def chat_agent(body: ChatIn):
     messages = agent_prepare(body)
     reply, trace, usage = "", [], None
+    fell_back = False
     for kind, val in agent_loop(messages):
         if kind == "done":
             reply, trace = val
         elif kind == "usage":
             usage = val
         elif kind == "error":
-            raise HTTPException(status_code=502, detail=f"Agent 请求失败：{val}")
+            print(f"Agent 失败，回退固定检索：{val}")
+            try:
+                reply, usage = fixed_reply(messages)
+            except Exception as e:
+                raise HTTPException(status_code=502, detail=f"Agent 请求失败：{val}；固定检索也失败：{e}")
+            trace = [{"fallback": True}]
+            fell_back = True
+            break
     if not reply:
         raise HTTPException(status_code=502, detail="Agent 请求失败：模型没有给出文字回答")
     reply, stripped = strip_unsanctioned_email(reply)
     if stripped:
         print(f"⚠ 回答含未授权邮箱，已剥离：{reply[:60]!r}")
-    return {"reply": reply, "tool_trace": trace, "usage": usage}
+    return {"reply": reply, "tool_trace": trace, "usage": usage, "fallback": fell_back}
 
 
 @app.post("/api/chat/agent/stream")
@@ -594,36 +660,54 @@ def chat_agent_stream(body: ChatIn):
 
     def gen():
         started = time.monotonic()
-        try:
-            for kind, val in agent_loop(messages):
-                if kind == "stage":
-                    yield sse(val)
-                elif kind == "delta":
-                    yield sse({"delta": val})
-                elif kind == "usage":
-                    yield sse({"usage": val})
-                elif kind == "error":
-                    yield sse({"error": val})
+        emitted = False  # 是否已吐过可见正文
+        fell_back = False
+        source = agent_loop(messages)
+
+        while True:
+            try:
+                for kind, val in source:
+                    if kind == "stage":
+                        yield sse(val)
+                    elif kind == "delta":
+                        emitted = True
+                        yield sse({"delta": val})
+                    elif kind == "usage":
+                        yield sse({"usage": val})
+                    elif kind == "error":
+                        # 正文还没开始就失败 → 切固定检索；已经吐过字就不再回退
+                        if not emitted and not fell_back:
+                            fell_back = True
+                            print(f"Agent 失败，回退固定检索：{val}")
+                            source = fixed_stream(messages, FALLBACK_REASON)
+                            break
+                        yield sse({"error": val})
+                        yield "data: [DONE]\n\n"
+                        return
+                    else:  # done
+                        reply, trace = val
+                        if not reply:
+                            raise RuntimeError("模型没有给出文字回答")
+                        mode = "固定检索" if fell_back else "Agent"
+                        print(
+                            f"{mode} 流式完成：{time.monotonic() - started:.1f}s，"
+                            f"工具调用 {len(trace)} 次"
+                        )
+                        guarded, stripped = strip_unsanctioned_email(reply)
+                        if stripped:
+                            print(f"⚠ 回答含未授权邮箱，已剥离：{guarded[:60]!r}")
+                            # 正文已逐段发出，用 final 覆盖成剥干净后的版本
+                            yield sse({"final": guarded})
+                        yield "data: [DONE]\n\n"
+                        return
+                else:
+                    yield sse({"error": "Agent 流提前结束"})
                     yield "data: [DONE]\n\n"
                     return
-                else:  # done
-                    reply, trace = val
-                    if not reply:
-                        raise RuntimeError("模型没有给出文字回答")
-                    print(
-                        f"Agent 流式完成：{time.monotonic() - started:.1f}s，"
-                        f"工具调用 {len(trace)} 次"
-                    )
-                    guarded, stripped = strip_unsanctioned_email(reply)
-                    if stripped:
-                        print(f"⚠ 回答含未授权邮箱，已剥离：{guarded[:60]!r}")
-                        # 正文已逐段发出，用 final 覆盖成剥干净后的版本
-                        yield sse({"final": guarded})
-                    yield "data: [DONE]\n\n"
-                    return
-        except Exception as e:
-            yield sse({"error": f"{type(e).__name__}: {e}"})
-            yield "data: [DONE]\n\n"
+            except Exception as e:
+                yield sse({"error": f"{type(e).__name__}: {e}"})
+                yield "data: [DONE]\n\n"
+                return
 
     return StreamingResponse(gen(), media_type="text/event-stream")
 
@@ -657,6 +741,8 @@ async def chat_multi_agent_stream(body: MultiAgentIn):
     async def gen():
         started = time.monotonic()
         final_text = ""
+        emitted = False
+        fell_back = False
         try:
             async for kind, val in service.stream_turn(
                 query=query,
@@ -667,12 +753,43 @@ async def chat_multi_agent_stream(body: MultiAgentIn):
                 if kind == "stage":
                     yield sse(val)
                 elif kind == "delta":
+                    emitted = True
                     yield sse({"delta": val})
                 elif kind == "usage":
                     yield sse({"usage": val})
                 elif kind == "final":
                     final_text = val
                 elif kind == "error":
+                    # 正文还没开始就失败 → 切固定检索；已经吐过字就不再回退
+                    if not emitted and not fell_back:
+                        fell_back = True
+                        print(f"多 Agent 失败，回退固定检索：{val}")
+                        for kind2, val2 in fixed_stream(messages, FALLBACK_REASON):
+                            if kind2 == "stage":
+                                yield sse(val2)
+                            elif kind2 == "delta":
+                                yield sse({"delta": val2})
+                            elif kind2 == "usage":
+                                yield sse({"usage": val2})
+                            elif kind2 == "error":
+                                yield sse({"error": val2})
+                                yield "data: [DONE]\n\n"
+                                return
+                            else:  # done
+                                reply = val2[0]
+                                guarded, stripped = strip_unsanctioned_email(reply)
+                                if not guarded.strip():
+                                    yield sse({"error": "模型没有给出文字回答"})
+                                    yield "data: [DONE]\n\n"
+                                    return
+                                if stripped:
+                                    print(f"⚠ 回答含未授权邮箱，已剥离：{guarded[:60]!r}")
+                                yield sse({"final": guarded})
+                                yield "data: [DONE]\n\n"
+                                return
+                        yield sse({"error": "固定检索流提前结束"})
+                        yield "data: [DONE]\n\n"
+                        return
                     yield sse({"error": val})
                     yield "data: [DONE]\n\n"
                     return

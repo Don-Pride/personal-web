@@ -7,6 +7,64 @@
   const sendBtn = document.getElementById('chatSend');
   const agentToggle = document.getElementById('chatAgentToggle');
 
+  // 每日 Agent 预算：没有 KV 之前只做「按浏览器」的软限额，
+  // 与 react-chat 共用同一个 localStorage key（同域下两边一起算）。
+  const AGENT_BUDGET_KEY = 'agent_token_budget_v1';
+  const AGENT_DAILY_TOKEN_LIMIT = 60000;
+
+  function todayKey() {
+    const d = new Date();
+    return d.getFullYear() + '-' + (d.getMonth() + 1) + '-' + d.getDate();
+  }
+
+  function loadAgentBudget() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(AGENT_BUDGET_KEY) || 'null');
+      if (raw && raw.date === todayKey() && typeof raw.used === 'number') return raw;
+    } catch (_) {}
+    return { date: todayKey(), used: 0 };
+  }
+
+  function saveAgentBudget(b) {
+    try {
+      localStorage.setItem(AGENT_BUDGET_KEY, JSON.stringify(b));
+    } catch (_) {}
+  }
+
+  function agentTokensLeft() {
+    return Math.max(0, AGENT_DAILY_TOKEN_LIMIT - loadAgentBudget().used);
+  }
+
+  function addAgentUsage(usage) {
+    if (!usage) return;
+    const total = Number(usage.total) || (Number(usage.in) || 0) + (Number(usage.out) || 0);
+    if (!total) return;
+    const b = loadAgentBudget();
+    b.used += total;
+    saveAgentBudget(b);
+    updateAgentBudgetUI();
+    console.log('[chat] Agent 今日已用 tokens', b.used);
+  }
+
+  function updateAgentBudgetUI() {
+    if (!agentToggle) return;
+    const label = agentToggle.closest('.chat__agent');
+    const desc = label && label.querySelector('.chat__agent-desc');
+    const left = agentTokensLeft();
+    if (desc) {
+      desc.textContent =
+        left > 0
+          ? '模型自己决定查不查资料 · 今日剩余约 ' + Math.round(left / 1000) + 'k tokens'
+          : '今日额度已用完，明天再试（仍可用普通模式）';
+    }
+    if (left <= 0) {
+      agentToggle.checked = false;
+      agentToggle.disabled = true;
+    } else {
+      agentToggle.disabled = false;
+    }
+  }
+
   // 对话历史（不含 system，system 由后端注入）
   const history = [];
 
@@ -113,6 +171,7 @@
     }
     if (ev.stage === 'tool_done') return '工具返回 ' + ev.chars + ' 字，继续思考…';
     if (ev.stage === 'answering') return '正在组织回答…';
+    if (ev.stage === 'fallback') return (ev.reason || 'Agent 暂不可用，已切换固定检索') + '…';
     return '思考中…';
   }
 
@@ -137,7 +196,7 @@
   // 读 SSE：按空行切开每个事件，每条形如 data: {"delta": "..."}
   // 可选 data.final：服务端在收尾时若改写了整段（如邮箱护栏），用它覆盖已上屏的内容
   // 可选 data.stage：Agent 模式的工具阶段状态（正在检索 / 正在组织回答）
-  async function readSse(res, onDelta, onFinal, onStage, isAgent) {
+  async function readSse(res, onDelta, onFinal, onStage, isAgent, onUsage) {
     const reader = res.body.getReader();
     const decoder = new TextDecoder('utf-8');
     let buf = '';
@@ -164,7 +223,10 @@
         if (data.delta) onDelta(data.delta);
         if (typeof data.final === 'string' && onFinal) onFinal(data.final);
         if (data.stage && onStage) onStage(data);
-        if (data.usage) console.log('[chat] tokens', data.usage);
+        if (data.usage) {
+          console.log('[chat] tokens', data.usage);
+          if (onUsage) onUsage(data.usage);
+        }
       }
     }
   }
@@ -173,6 +235,12 @@
     const question = text.trim();
     if (!question) return;
     if (sendBtn.disabled) return;
+
+    // Agent 今日额度用完时直接拦下，不再发请求（普通模式不受影响）
+    if (agentToggle && agentToggle.checked && agentTokensLeft() <= 0) {
+      updateAgentBudgetUI();
+      return;
+    }
 
     // 用户消息
     const userBubble = createMsgEl('user');
@@ -289,7 +357,8 @@
               scrollToBottom();
             }
           },
-          true
+          true,
+          addAgentUsage
         );
 
         if (!reply) throw new Error('流式返回为空');
@@ -433,6 +502,7 @@
   }
 
   restoreConversation();
+  updateAgentBudgetUI();
 
   // 兴趣条目：点击后向数字分身发送对应问题
   const chatSection = document.getElementById('chat');

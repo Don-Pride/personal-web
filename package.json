@@ -10,6 +10,7 @@
     "ci:dry": "node local-rag/17-ci.mjs --dry-run",
     "ci:multiturn": "node scripts/ci-multiturn.mjs",
     "ci:multiturn:dry": "node scripts/ci-multiturn.mjs --dry-run",
+    "cost:agent": "node scripts/agent-online-cost.mjs",
     "build:preview": "node scripts/build-react-preview.mjs"
   },
   "repository": {

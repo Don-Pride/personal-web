@@ -15,6 +15,40 @@ const initialMessages = [
 const STORAGE_KEY = 'react_chat_history';
 const THREAD_KEY = 'react_chat_thread';
 
+// 与 static 版 script.js 共用同一个每日 Agent 预算（同域 localStorage 一起算）
+const AGENT_BUDGET_KEY = 'agent_token_budget_v1';
+const AGENT_DAILY_TOKEN_LIMIT = 60000;
+
+function todayKey() {
+  const d = new Date();
+  return d.getFullYear() + '-' + (d.getMonth() + 1) + '-' + d.getDate();
+}
+
+function loadAgentBudget() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(AGENT_BUDGET_KEY) || 'null');
+    if (raw && raw.date === todayKey() && typeof raw.used === 'number') return raw;
+  } catch (_) {}
+  return { date: todayKey(), used: 0 };
+}
+
+function agentTokensLeft() {
+  return Math.max(0, AGENT_DAILY_TOKEN_LIMIT - loadAgentBudget().used);
+}
+
+function addAgentUsage(usage) {
+  if (!usage) return agentTokensLeft();
+  const total = Number(usage.total) || (Number(usage.in) || 0) + (Number(usage.out) || 0);
+  if (!total) return agentTokensLeft();
+  const b = loadAgentBudget();
+  b.used += total;
+  try {
+    localStorage.setItem(AGENT_BUDGET_KEY, JSON.stringify(b));
+  } catch (_) {}
+  console.info('[chat] Agent 今日已用 tokens', b.used);
+  return agentTokensLeft();
+}
+
 function newThreadId() {
   return crypto.randomUUID?.() ?? 'web-' + Date.now() + '-' + Math.random().toString(16).slice(2);
 }
@@ -59,6 +93,7 @@ function agentStageText(ev) {
     return ev.changed ? '审核已修改回答，正在收尾…' : '审核通过';
   }
   if (ev.stage === 'critic_skip') return '风险较低，跳过审核';
+  if (ev.stage === 'fallback') return (ev.reason || 'Agent 暂不可用，已切换固定检索') + '…';
   return '思考中…';
 }
 
@@ -73,7 +108,15 @@ export default function App() {
   const [agentMode, setAgentMode] = useState(false);
   const [criticMode, setCriticMode] = useState(false);
   const [threadId, setThreadId] = useState(loadThreadId);
+  const [agentLeft, setAgentLeft] = useState(agentTokensLeft);
+  const budgetExhausted = agentLeft <= 0;
   const nextId = useRef(Math.max(99, ...messages.map((m) => m.id)) + 1);
+
+  function recordUsage(usage) {
+    const next = addAgentUsage(usage);
+    setAgentLeft(next);
+    if (next <= 0) setAgentMode(false);
+  }
 
   useEffect(() => {
     try {
@@ -103,6 +146,10 @@ export default function App() {
 
   async function handleSend(question) {
     if (isLoading) return;
+    if (agentMode && agentLeft <= 0) {
+      setAgentMode(false);
+      return;
+    }
 
     const useAgent = agentMode;
     const userMsg = { id: nextId.current++, role: 'user', content: question };
@@ -139,6 +186,7 @@ export default function App() {
           bump();
           setStage(agentStageText(ev));
         },
+        onUsage: useAgent ? recordUsage : undefined,
         onStart: () => {
           setPending(false);
           setStage('');
@@ -207,10 +255,14 @@ export default function App() {
               type="checkbox"
               checked={agentMode}
               onChange={(e) => setAgentMode(e.target.checked)}
-              disabled={isLoading}
+              disabled={isLoading || budgetExhausted}
             />
             <span className="chat__agent-label">Agent 模式</span>
-            <span className="chat__agent-desc">模型自己决定查不查资料</span>
+            <span className="chat__agent-desc">
+              {budgetExhausted
+                ? '今日额度已用完，明天再试（仍可用普通模式）'
+                : '模型自己决定查不查资料 · 今日剩余约 ' + Math.round(agentLeft / 1000) + 'k tokens'}
+            </span>
           </label>
           {agentMode && isLocalBackend && (
             <label className="chat__agent" htmlFor="chatCriticToggle">

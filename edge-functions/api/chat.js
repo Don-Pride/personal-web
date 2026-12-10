@@ -13,6 +13,21 @@ function json(status, payload) {
   });
 }
 
+function num(v) {
+  const n = Number(v);
+  return Number.isFinite(n) ? n : 0;
+}
+
+function usageOf(data) {
+  const raw = (data && data.metadata && data.metadata.usage) || (data && data.usage);
+  if (!raw) return null;
+  const tin = num(raw.prompt_tokens != null ? raw.prompt_tokens : raw.input_tokens);
+  const tout = num(raw.completion_tokens != null ? raw.completion_tokens : raw.output_tokens);
+  const total = num(raw.total_tokens) || tin + tout;
+  if (!tin && !tout && !total) return null;
+  return { in: tin, out: tout, total };
+}
+
 // 输出侧护栏：非兜底回答出现邮箱 → 整句剥离
 // 与本地 local-rag/email-guard.mjs 同一判定逻辑；边缘运行时单独打包，没法 import 仓库里的本地文件，
 // 所以这里保留一份（改动时两边一起改）。split 不用后行断言，兼容边缘运行时。
@@ -106,39 +121,46 @@ export async function onRequestPost(context) {
     user: "web-visitor" 
   };
 
-  // 4. 设置超时控制器（防止请求卡死）
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 30000);
-
+  let difyData = {};
+  let reply = '';
   try {
-    // 5. 向 Dify 发起请求
-    const upstream = await fetch(`${difyBaseUrl}/chat-messages`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${difyApiKey}`
-      },
-      body: JSON.stringify(difyPayload),
-      signal: controller.signal
-    });
+    // 4. 向 Dify 发起请求；Dify 偶发只回 workflow 事件、回答为空，原样重试一次
+    for (let attempt = 0; attempt < 2 && !reply; attempt++) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 30000);
+      try {
+        const upstream = await fetch(`${difyBaseUrl}/chat-messages`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${difyApiKey}`
+          },
+          body: JSON.stringify(difyPayload),
+          signal: controller.signal
+        });
 
-    // 6. 解析 Dify 的返回结果
-    const difyData = await upstream.json().catch(() => ({}));
-    
-    if (!upstream.ok) {
-      const message = (difyData && difyData.message) || `Dify 返回错误: ${upstream.status}`;
-      return json(502, { error: message });
+        const data = await upstream.json().catch(() => ({}));
+
+        if (!upstream.ok) {
+          const message = (data && data.message) || `Dify 返回错误: ${upstream.status}`;
+          return json(502, { error: message });
+        }
+
+        difyData = data;
+        // 5. 清洗思考标签：<think>…</think>，以及被截断只剩结束标签的情况
+        reply = (data.answer || '')
+          .replace(/<think[\s\S]*?<\/think>/gi, '')
+          .replace(/<\/think>/gi, '')
+          .trim();
+      } finally {
+        clearTimeout(timer);
+      }
     }
+  } catch (err) {
+    const message = err && err.name === 'AbortError' ? '请求超时' : (err && err.message) || '请求 Dify 失败';
+    return json(502, { error: message });
+  }
 
-  // 7. 提取回答并清洗思考标签
-  let reply = difyData.answer || "抱歉，没有获取到有效回复。";
-  
-  // 过滤掉 <think>...</think> 以及中间的思考内容（支持跨行匹配）
-  reply = reply.replace(/<think[\s\S]*?<\/think>/gi, '').trim();
-  
-  // 如果思考过程被截断、缺失了开标签，过滤掉残留的结束标签
-  reply = reply.replace(/<\/think>/gi, '').trim();
-  
   // 兜底处理：万一模型只输出了思考过程，导致清洗后为空
   if (!reply) {
     reply = "抱歉，没有获取到有效回答，请稍后再试。";
@@ -160,12 +182,6 @@ export async function onRequestPost(context) {
   return json(200, {
     reply: replyText,
     conversation_id: difyData.conversation_id || '',
+    usage: usageOf(difyData),
   });
-
-  } catch (err) {
-    const message = err && err.name === 'AbortError' ? '请求超时' : (err && err.message) || '请求 Dify 失败';
-    return json(502, { error: message });
-  } finally {
-    clearTimeout(timer);
-  }
 }
